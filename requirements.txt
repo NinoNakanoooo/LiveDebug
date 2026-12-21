@@ -1,0 +1,6 @@
+PySide6>=6.5
+numpy>=1.24
+scipy>=1.10
+pyelftools>=0.30
+# J-Link 后端（可选）：pip install -e ".[jlink]"
+# pylink-square>=1.2.0
