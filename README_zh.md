@@ -200,14 +200,14 @@ make app                   # PyInstaller 输出 dist/live-debug
 
 ## 可选 Rust 加速
 
-常规安装无需 Rust。使用 LiveDebug 所在的 Python 环境，在完整源码仓库根目录安装扩展后重启应用。源码构建需要 Rust 工具链（含 Cargo）和本地链接器。已验证 Linux x86_64，Windows 原生扩展仍待实测。
+常规安装无需 Rust。使用 LiveDebug 所在的 Python 环境，在完整源码仓库根目录安装扩展后重启应用。源码构建需要 Rust 工具链（含 Cargo）和本地链接器。已验证 Linux x86_64 与 Windows 11 x64。
 
 ```bash
 python -m pip install ./native --config-settings="build-args=--locked"
 python -c "from live_debug.native import status; print(status)"
 ```
 
-输出 `native` 表示扩展已加载。它加速 ELF/DWARF 解析、静态采样解码与密集波形抽稀。未安装、接口不兼容或启动前设置 `LIVEDEBUG_NATIVE=0` 时自动使用 Python。应用自更新不会重新编译扩展，必要时重新执行安装命令。可运行 `python -m benchmarks.bench_native --elf firmware.elf --render` 比较两条路径的耗时，详见[实测记录](HANDOVER.md#rust-bench)。
+输出 `native` 表示扩展已加载。它加速 ELF/DWARF 解析、静态采样解码、密集波形抽稀，并提供波形软件光栅器 `wave_raster`（预乘 RGBA8888、多线程条带），默认绘制波形并替代原先的离屏 OpenGL FBO + 回读路径，仅在扩展不可用或光栅出错时回退 OpenGL。未安装、接口不兼容或启动前设置 `LIVEDEBUG_NATIVE=0` 时自动使用 Python。应用自更新不会重新编译扩展，必要时重新执行安装命令。可运行 `python -m benchmarks.bench_native --elf firmware.elf --render` 比较两条路径的耗时，详见[实测记录](HANDOVER.md#rust-bench)。
 
 <details>
 <summary>实验性 probe-rs USB 直连</summary>
@@ -269,7 +269,7 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 
 # 贡献者
 
-CHY 维护 LiveDebug，Codex 协助开发了 Rust 扩展并编写了 [AI 协作规范](AGENTS.md)，Gemini 协助完成了仓库迁移与相关维护。
+CHY 维护 LiveDebug，Codex 协助开发了 Rust 扩展并编写了 [AI 协作规范](AGENTS.md)，Gemini 协助完成了仓库迁移与相关维护，WorkBuddy（DeepSeek）协助完成了 Windows 端波形渲染加速与平台测试适配。
 
 ---
 

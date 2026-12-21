@@ -200,14 +200,14 @@ make app                   # Builds dist/live-debug via PyInstaller
 
 ## Optional Rust acceleration
 
-The standard installation works without Rust. From a full source checkout, use the same Python environment as LiveDebug and restart the app after installation. Building from source requires Rust, Cargo and a native linker. The extension has been tested on Linux x86_64. Windows verification is pending.
+The standard installation works without Rust. From a full source checkout, use the same Python environment as LiveDebug and restart the app after installation. Building from source requires Rust, Cargo and a native linker. The extension is tested on Linux x86_64 and Windows 11 x64.
 
 ```bash
 python -m pip install ./native --config-settings="build-args=--locked"
 python -c "from live_debug.native import status; print(status)"
 ```
 
-A status of `native` enables faster ELF/DWARF parsing, static sample decoding and dense waveform reduction. LiveDebug uses Python if the extension is absent, incompatible or disabled via `LIVEDEBUG_NATIVE=0` before launch. App updates do not rebuild the extension. Repeat the installation command when needed. Run `python -m benchmarks.bench_native --elf firmware.elf --render` to compare both paths. See the [benchmark notes](HANDOVER.md#rust-bench).
+A status of `native` enables faster ELF/DWARF parsing, static sample decoding and dense waveform reduction. The extension also provides the `wave_raster` software rasterizer (premultiplied RGBA8888, multi-threaded row strips) that draws waveforms by default instead of the offscreen OpenGL FBO + readback path, falling back to OpenGL only when the extension is unavailable or rasterization fails. LiveDebug uses Python if the extension is absent, incompatible or disabled via `LIVEDEBUG_NATIVE=0` before launch. App updates do not rebuild the extension. Repeat the installation command when needed. Run `python -m benchmarks.bench_native --elf firmware.elf --render` to compare both paths. See the [benchmark notes](HANDOVER.md#rust-bench).
 
 <details>
 <summary>Experimental direct probe-rs USB connection</summary>
@@ -269,7 +269,7 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 
 # Contributors
 
-CHY maintains LiveDebug. Codex assisted with the Rust extension and [AI collaboration guidelines](AGENTS.md), and Gemini assisted with repository migration and maintenance.
+CHY maintains LiveDebug. Codex assisted with the Rust extension and [AI collaboration guidelines](AGENTS.md), Gemini assisted with repository migration and maintenance, and WorkBuddy (DeepSeek) assisted with Windows waveform-rendering acceleration and platform test compatibility.
 
 ---
 

@@ -184,6 +184,8 @@ class TestProjectProfileSerialization(unittest.TestCase):
 
 class TestElfHotReloadAndProjectIntegration(unittest.TestCase):
     def setUp(self) -> None:
+        if shutil.which("gcc") is None:
+            self.skipTest("gcc toolchain not available to build the ELF fixture")
         _ensure_app()
         self.tmp = tempfile.TemporaryDirectory()
         self._old_xdg = os.environ.get("XDG_CONFIG_HOME")

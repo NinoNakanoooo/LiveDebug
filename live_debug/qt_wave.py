@@ -57,6 +57,7 @@ from .core import (
     fmt_dt_interval,
     sample_at,
 )
+from .native import core as _native_core
 from .qt_theme import (
     MONO_FONT_FALLBACK_CSS,
     RightDrawerController,
@@ -71,8 +72,16 @@ from .qt_theme import (
 )
 
 
+_RASTER_STYLE = {"阶跃": 0, "折线": 1, "散点": 2}
+
+
 class _GLWaveRenderer:
-    """Offscreen 4x-MSAA OpenGL 3.3 Core instanced renderer for multi-channel waveforms."""
+    """Multi-channel waveform renderer: software rasterizer (native) with GL fallback.
+
+    The offscreen 4x-MSAA OpenGL path is kept only as a fallback when the optional
+    Rust extension (``wave_raster``) is unavailable — readback via ``toImage()``
+    costs several milliseconds per frame on Windows.
+    """
 
     _VS = """#version 330 core
     layout(location = 0) in vec4 a_seg;
@@ -135,6 +144,13 @@ class _GLWaveRenderer:
         self._vbo_cap = 0
         self._u_size_loc = -1
         self._col_cache: dict[str, tuple[float, float, float]] = {}
+        self._raster_fn = getattr(_native_core, "wave_raster", None) if _native_core is not None else None
+        self._raster_error: Exception | None = None
+        self._raster_buf: np.ndarray | None = None
+        self._raster_w = 0
+        self._raster_h = 0
+        import os as _os
+        self._raster_threads = max(1, min(16, (_os.cpu_count() or 4)))
 
     def _make_fbo(self, w: int, h: int) -> QOpenGLFramebufferObject | None:
         fmt = QOpenGLFramebufferObjectFormat()
@@ -319,8 +335,16 @@ class _GLWaveRenderer:
         lh: float,
         line_w: float,
     ) -> QImage | None:
-        """Render 1-4 scissored subplot batches inside a single 4x-MSAA FBO readback."""
-        if not batches or not self._ensure_init():
+        """Render 1-4 scissored subplot batches into a shared RGBA buffer (or FBO fallback)."""
+        if not batches:
+            return None
+        if self._raster_fn is not None:
+            try:
+                return self._render_native(batches, render_style, lo, inv_t, rw, rh, lw, lh, line_w)
+            except Exception as exc:  # noqa: BLE001
+                self._raster_error = exc
+                self._raster_fn = None
+        if not self._ensure_init():
             return None
         built: list[tuple[int, int, np.ndarray]] = []
         for sy0, sy1, series, ymax, inv_y, y_off in batches:
@@ -398,6 +422,48 @@ class _GLWaveRenderer:
         finally:
             self._ctx.doneCurrent()
 
+    def _render_native(
+        self,
+        batches: list[tuple[int, int, list, float, float, float]],
+        render_style: str,
+        lo: float,
+        inv_t: float,
+        rw: int,
+        rh: int,
+        lw: float,
+        lh: float,
+        line_w: float,
+    ) -> QImage | None:
+        style_code = _RASTER_STYLE.get(render_style, 0)
+        packed: list[tuple[int, int, list, float, float, float]] = []
+        for sy0, sy1, series, ymax, inv_y, y_off in batches:
+            if not series or sy1 <= sy0:
+                continue
+            rows = []
+            for _key, _label, color, t_arr, mn_arr, mx_arr, ls_arr in series:
+                if len(t_arr) == 0:
+                    continue
+                r, g, b = self._color_rgb(color)
+                rows.append((
+                    int(r * 255.0 + 0.5), int(g * 255.0 + 0.5), int(b * 255.0 + 0.5),
+                    t_arr, mn_arr, mx_arr, ls_arr,
+                ))
+            if rows:
+                packed.append((int(sy0), int(sy1), rows, float(ymax), float(inv_y), float(y_off)))
+        if not packed:
+            return None
+        if self._raster_buf is None or self._raster_w != rw or self._raster_h != rh:
+            self._raster_buf = np.zeros((rh, rw, 4), dtype=np.uint8)
+            self._raster_w, self._raster_h = rw, rh
+        buf = self._raster_buf
+        sx = rw / max(1e-9, lw)
+        sy = rh / max(1e-9, lh)
+        self._raster_fn(
+            buf, rw, rh, sx, sy, style_code, float(line_w), float(lo), float(inv_t),
+            packed, self._raster_threads,
+        )
+        return QImage(buf.data, rw, rh, rw * 4, QImage.Format.Format_RGBA8888_Premultiplied)
+
     def render_series(
         self,
         series: list[tuple[str, str, str, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
@@ -419,6 +485,9 @@ class _GLWaveRenderer:
         )
 
     def cleanup(self) -> None:
+        self._raster_buf = None
+        self._raster_w = 0
+        self._raster_h = 0
         if self._ctx is not None and self._surf is not None and self._ctx.makeCurrent(self._surf):
             try:
                 if self._vbo is not None:
@@ -1331,10 +1400,7 @@ class WaveCanvasWidget(QWidget):
                     else:
                         tag = "全通道归一化 0–1" if nb_cnt == tot_cnt else f"含 {nb_cnt} 路归一化 0–1"
                 sp["_tag"] = tag
-                rows.append((
-                    sp["idx"], round(sp["sub_top"], 2), round(sp["sub_h"], 2),
-                    round(sp["ymin"], 9), round(sp["ymax"], 9), tuple(sp["y_ticks"]), tag,
-                ))
+                rows.append((sp["idx"], round(sp["sub_top"], 2), round(sp["sub_h"], 2)))
             return (
                 pw, ph, round(dpr, 2), left, right, top, bot, k_sub,
                 cfg.get("theme", "dark"), cfg.get("plot_bg", ""), cfg.get("win_bg", ""),
@@ -1342,12 +1408,11 @@ class WaveCanvasWidget(QWidget):
                 grid_col.rgba(), muted_col.rgba(), fam, tuple(rows),
             )
 
-        def _paint_grid_and_yticks(gp: QPainter) -> None:
+        def _paint_static_grid(gp: QPainter) -> None:
+            """Theme backdrop grid lines: layout-only, independent of live y/z values."""
             for sp in sub_specs:
                 st = sp["sub_top"]
                 sh = sp["sub_h"]
-                ymin_s = sp["ymin"]
-                ymax_s = sp["ymax"]
                 gp.setPen(QPen(grid_col, 1))
                 for ti in range(n_yticks):
                     yy = st + sh * ti / max(1, n_yticks - 1)
@@ -1357,17 +1422,22 @@ class WaveCanvasWidget(QWidget):
                     gp.drawLine(QPointF(xx, st), QPointF(xx, st + sh))
                 gp.drawRect(QRectF(float(left), st, xw, sh))
 
+        def _paint_dynamic_axis(gp: QPainter) -> None:
+            """Zero line, y tick labels and subplot tags: change with autoscale every frame."""
+            for sp in sub_specs:
+                st = sp["sub_top"]
+                sh = sp["sub_h"]
+                ymin_s = sp["ymin"]
+                ymax_s = sp["ymax"]
                 if ymin_s < 0 < ymax_s:
                     gp.setPen(QPen(grid_col, 1, Qt.DashLine))
                     yz = st + (ymax_s - 0.0) * (sh / max(1e-12, ymax_s - ymin_s))
                     gp.drawLine(QPointF(float(left), yz), QPointF(float(w - right), yz))
-
                 gp.setFont(axis_font)
                 gp.setPen(muted_col)
                 for ti, txt in enumerate(sp["y_ticks"]):
                     yy = st + sh * ti / max(1, n_yticks - 1)
                     gp.drawText(4, int(yy) - 7, left - 10, 14, Qt.AlignRight | Qt.AlignVCenter, txt)
-
                 tag = sp.get("_tag", "")
                 if tag:
                     gp.setFont(badge_font)
@@ -1384,19 +1454,21 @@ class WaveCanvasWidget(QWidget):
                 gp = QPainter(bpix)
                 gp.setRenderHint(QPainter.Antialiasing, True)
                 paint_canvas_backdrop(gp, QRectF(0.0, 0.0, float(w), float(h)), cfg, fast=False)
-                _paint_grid_and_yticks(gp)
+                _paint_static_grid(gp)
                 gp.end()
                 self._grid_base_pix = bpix
                 self._grid_base_key = grid_sig
             p.setCompositionMode(QPainter.CompositionMode_Source)
             p.drawPixmap(QPoint(0, 0), self._grid_base_pix)
             p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+            _paint_dynamic_axis(p)
         else:
             if not anim_fast:
                 self._grid_base_pix = None
                 self._grid_base_key = None
             paint_canvas_backdrop(p, QRectF(0.0, 0.0, float(w), float(h)), cfg, fast=anim_fast)
-            _paint_grid_and_yticks(p)
+            _paint_static_grid(p)
+            _paint_dynamic_axis(p)
 
         p.setFont(axis_font)
         p.setPen(muted_col)

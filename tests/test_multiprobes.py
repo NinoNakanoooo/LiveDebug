@@ -38,6 +38,20 @@ from live_debug.qt_dialogs import TargetPopover
 from live_debug.qt_theme import FrostedMenu
 
 
+def _make_fake_tool(directory: Path, name: str, body: str) -> Path:
+    """Create a runnable fake tool from a Python source body (portable across POSIX / Windows)."""
+    py = directory / f"{name}.py"
+    py.write_text(body, encoding="utf-8")
+    if os.name == "nt":
+        launcher = directory / f"{name}.cmd"
+        launcher.write_text(f'@"{sys.executable}" "{py}" %*\r\n', encoding="utf-8")
+        return launcher
+    exe = directory / name
+    exe.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+    exe.chmod(0o755)
+    return exe
+
+
 def _build_minimal_arm_elf(path: Path, symbols: list[tuple[str, int, int]]) -> Path:
     """Create a minimal valid 32-bit little-endian ARM ELF containing ``.symtab`` objects."""
     shstr_parts = [b"\x00"]
@@ -847,9 +861,10 @@ class TestOpenOCDAndGdbBackends(unittest.TestCase):
 
         # ProbeRsBackend immediate subprocess failure cleans up instead of timing out 6s
         with tempfile.TemporaryDirectory() as tmp:
-            bad_prs = Path(tmp) / "probe-rs-exit"
-            bad_prs.write_text(f"#!{sys.executable}\nimport sys\nprint('error: no probe', file=sys.stderr)\nsys.exit(1)\n", encoding="utf-8")
-            bad_prs.chmod(0o755)
+            bad_prs = _make_fake_tool(
+                Path(tmp), "probe-rs-exit",
+                "import sys\nprint('error: no probe', file=sys.stderr)\nsys.exit(1)\n",
+            )
             with patch("live_debug.probes.find_probe_rs_path", return_value=str(bad_prs)):
                 prs = ProbeRsBackend(device="STM32H723VG")
                 with self.assertRaises(RuntimeError) as ctx:
@@ -1031,9 +1046,8 @@ class TestMultiProbeMainWindowIntegration(unittest.TestCase):
         # 1. Real child OpenOCD-like script writing >256KB (>4x kernel 64KB pipe) continuously
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            fake_ocd = tmp / "fake_openocd_noisy.py"
-            fake_ocd.write_text(
-                f"#!{sys.executable}\n"
+            fake_ocd = _make_fake_tool(
+                tmp, "fake_openocd_noisy",
                 "import socket, sys, time\n"
                 "port = 0\n"
                 "for a in sys.argv[1:]:\n"
@@ -1076,9 +1090,7 @@ class TestMultiProbeMainWindowIntegration(unittest.TestCase):
                 "            else:\n"
                 "                c.sendall(b'OK:\\x1a')\n"
                 "    c.close()\n",
-                encoding="utf-8",
             )
-            fake_ocd.chmod(0o755)
             scr = tmp / "scripts"
             (scr / "interface").mkdir(parents=True)
             (scr / "target").mkdir(parents=True)

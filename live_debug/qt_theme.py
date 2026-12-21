@@ -1252,6 +1252,10 @@ class PopupPolishFilter(QObject):
     """App-wide Polish-time filter keeping QMenu & QComboBox popups clean without stuck grabs."""
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        # Installed app-wide: reject the vast majority of events (mouse/keyboard/paint on
+        # arbitrary widgets) before parsing the Python enum, which is surprisingly costly.
+        if not isinstance(obj, (QMenu, QComboBox)):
+            return False
         if event.type() == QEvent.Polish:
             if isinstance(obj, QMenu):
                 _prepare_menu_translucent(obj)

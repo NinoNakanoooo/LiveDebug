@@ -44,28 +44,31 @@ def _write_3mf_components(path):
 
 class Mesh3MFTest(unittest.TestCase):
     def test_parse_core(self):
-        p = Path("/tmp/t_core.3mf")
-        _write_3mf(p, [(0, 0, 0), (2, 0, 0), (0, 2, 0)], [(0, 1, 2)])
-        v, t, _ = mesh3mf.load_3mf(p)
-        self.assertEqual(v.shape, (3, 3))
-        self.assertEqual(t.shape, (1, 3))
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "t_core.3mf"
+            _write_3mf(p, [(0, 0, 0), (2, 0, 0), (0, 2, 0)], [(0, 1, 2)])
+            v, t, _ = mesh3mf.load_3mf(p)
+            self.assertEqual(v.shape, (3, 3))
+            self.assertEqual(t.shape, (1, 3))
 
     def test_parse_components(self):
-        p = Path("/tmp/t_comp.3mf")
-        _write_3mf_components(p)
-        v, t, _ = mesh3mf.load_3mf(p)
-        self.assertEqual(len(t), 1)
-        self.assertAlmostEqual(float(v[:, 0].min()), 10.0, places=6)
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "t_comp.3mf"
+            _write_3mf_components(p)
+            v, t, _ = mesh3mf.load_3mf(p)
+            self.assertEqual(len(t), 1)
+            self.assertAlmostEqual(float(v[:, 0].min()), 10.0, places=6)
 
     def test_stl_binary(self):
-        p = Path("/tmp/t.stl")
-        header = b"x" * 80
-        data = header + (1).to_bytes(4, "little")
-        tri = np.array([0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0], dtype="<f4").tobytes()
-        p.write_bytes(data + tri + (0).to_bytes(2, "little"))
-        v, t, _ = mesh3mf.load_stl(p)
-        self.assertEqual(v.shape, (3, 3))
-        self.assertEqual(t.tolist(), [[0, 1, 2]])
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "t.stl"
+            header = b"x" * 80
+            data = header + (1).to_bytes(4, "little")
+            tri = np.array([0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0], dtype="<f4").tobytes()
+            p.write_bytes(data + tri + (0).to_bytes(2, "little"))
+            v, t, _ = mesh3mf.load_stl(p)
+            self.assertEqual(v.shape, (3, 3))
+            self.assertEqual(t.tolist(), [[0, 1, 2]])
 
     def test_decimate_and_normalize(self):
         # 共享顶点的平面网格（类似真实 STL），聚类抽稀应明显降面

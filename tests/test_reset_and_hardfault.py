@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -59,6 +60,7 @@ int main(void) {
 
 
 class TestElfCodeSymbolication(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("gcc"), "gcc toolchain not available to build the ELF fixture")
     def test_code_resolver_dwarf4_and_dwarf5_with_thumb_bit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             for flag in ("-gdwarf-4", "-gdwarf-5"):
@@ -259,6 +261,8 @@ class TestJLinkResetAndFaultRead(unittest.TestCase):
 
 class TestHardFaultDecoderAndMainWindow(unittest.TestCase):
     def setUp(self) -> None:
+        if shutil.which("gcc") is None:
+            self.skipTest("gcc toolchain not available to build the ELF fixture")
         _ensure_app()
         self.tmp = tempfile.TemporaryDirectory()
         self._old_xdg = os.environ.get("XDG_CONFIG_HOME")

@@ -470,10 +470,14 @@ class TestInstallWizard(unittest.TestCase):
             self.assertTrue(res.launcher_path.is_file())
             self.assertIsNotNone(res.uninstall_path)
             self.assertTrue(res.uninstall_path.is_file())
-            self.assertIsNotNone(res.desktop_entry)
-            self.assertTrue(res.desktop_entry.is_file())
-            desktop_txt = res.desktop_entry.read_text(encoding="utf-8")
-            self.assertIn(str(target), desktop_txt)
+            if os.name == "nt":
+                # Windows installs expose .lnk/.bat launchers instead of a freedesktop entry.
+                self.assertIsNone(res.desktop_entry)
+            else:
+                self.assertIsNotNone(res.desktop_entry)
+                self.assertTrue(res.desktop_entry.is_file())
+                desktop_txt = res.desktop_entry.read_text(encoding="utf-8")
+                self.assertIn(str(target), desktop_txt)
 
     def test_windows_installer_assets_encoding(self) -> None:
         root = Path(__file__).resolve().parent.parent
@@ -550,6 +554,7 @@ class TestInstallWizard(unittest.TestCase):
             self.assertTrue(any("line-one" in ln for ln in streamed))
             self.assertTrue(any("line-two" in ln for ln in streamed))
 
+    @unittest.skipIf(os.name == "nt", "Linux XDG hicolor icon refresh only")
     def test_sync_installed_icons_refreshes_linux_hicolor_and_resolves_app_icon(self) -> None:
         root = Path(__file__).resolve().parent.parent
         _ensure_app()

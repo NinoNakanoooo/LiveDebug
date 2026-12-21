@@ -166,6 +166,7 @@
    - OpenOCD 子进程防 `stdout` 管道写满卡死、零拷贝 `eval_raw`、`_ld_p` 6 字节裸过程缓存与 `PollPacer` 闭环追赶/自适应休眠补偿；
    - 波形局部叠层曝光复用 `_frame_pix` 避免 30 Hz HUD 触发 80+ FPS 冗余 OpenGL 读回；
    - 修复 `JLinkBackend.connect()` 后 `pylink` 重置时钟至 `2000 kHz` 的隐患，支持超限 HSS 动态旁路切换 SWD 并降低主/采线程 GIL 抢占，实物 `CMSIS-DAP` 与 `J-Link V9` 均达 `2000 Hz` 满频稳采。
+7. **Windows 波形渲染加速与平台测试适配**（2026-12-21，见 [5.9](#wave-raster) 与第 6 节）：新增 Rust 软件光栅器 `wave_raster`（预映射 + 多线程条带 + 预乘 RGBA8888，零拷贝 `QImage`）替代 Windows 上昂贵的离屏 GL FBO 回读；拆分静态网格缓存与动态坐标轴；过滤 app-wide `PopupPolishFilter` 热路径；修复 5 个测试文件的 Windows 平台兼容问题，全量 165 项在真实 Windows 平台通过。
 
 ---
 
@@ -391,6 +392,22 @@
 - [wave.rs](native/src/wave.rs) 在已有时间切窗和 L1 金字塔之后执行像素分桶，先复制当前窗口，再释放 GIL，按时间顺序保留折线极值。小窗口直接显示原始样本。阶跃/散点在切窗压缩后超过 16,384 点时沿用 NumPy，避免快照开销。
 - [probe.rs](native/src/probe.rs) 和 [probes.py](live_debug/probes.py) 提供实验性 [probe-rs](https://github.com/probe-rs/probe-rs) USB 直连。需要 `probe-rs` 构建特性、环境变量 `LIVEDEBUG_PROBE_RS=native` 以及用户选择本地 probe-rs。支持 SWD、Cortex-M 内核 0，单批次最多 64 MiB。会话加锁，批量读取与 USB 操作释放 GIL。远程地址继续走 GDB，显式直连失败时不会改用其他驱动。直连可能短暂停核并清除硬件断点，不能与其他调试器共用。**本次仅离线验证直连**，实机测试采用原有 J-Link 驱动。
 
+<a id="wave-raster"></a>
+### 5.9 Windows 波形渲染加速：Rust 软件光栅器 `wave_raster`（2026-12-21）
+
+- **动机**：Windows 上原 `_GLWaveRenderer` 每帧走离屏 4× MSAA FBO → `toImage()` 回读，实测 `gl_render` 中位 8–12 ms（16 通道 `paintEvent` 达 20 ms+），是 Windows 端明显比 Linux 慢、帧率低的主因；同时 `paintEvent` 的静态网格缓存签名混入了随自动缩放每帧变化的 `ymin/ymax/y_ticks/tag`，导致网格底图几乎每帧重建。
+- **新路径**：`native/src/raster.rs` 提供 `wave_raster(buffer, width, height, sx, sy, style, line_w, lo, inv_t, batches, threads=1)`，把抽稀后的像素包络直接画进可复用的 `np.zeros((rh, rw, 4), uint8)`（预乘 RGBA8888、自上而下行）。`qt_wave._GLWaveRenderer.render_subplot_batches` 优先调用它，把 NumPy buffer 零拷贝包成 `QImage(Format_RGBA8888_Premultiplied)`；仅当扩展缺失（如 `LIVEDEBUG_NATIVE=0`）或光栅抛异常时回退原 OpenGL 路径（`_raster_error` 记录首次异常并永久降级到 GL）。
+- **内核要点**：
+  - `style`：0 阶跃、1 折线、2 散点；每批 `(sy0, sy1, series, ymax, inv_y, y_off_logical)`，series 项 `(r,g,b,t,mn,mx,ls)`；`sx/sy` 是逻辑坐标到设备像素的缩放（DPR/布局独立）。
+  - **预映射**：`Series::prepare` 在 GIL 外一次性把全部点映射到设备空间（`xs / y_ls / y_mn / y_mx / pts`、`hw`），条带只填充，不再对每 24 行条带重复 `map_x/map_y`；`StyleParams`/`Batch::prepare` 派生每帧绘制常量。
+  - **多线程**：`threads>1` 使用进程级持久线程池（`OnceLock<Arc<Pool>>` + `Condvar`，`catch_unwind` 保护），按 `STRIP_ROWS = 24` 行条带动态领取任务，主线程也参与领条带；`th=1` 与 `th=8` 像素哈希逐位一致（折线 `fe41c52ff08b`、阶跃 `2cfdf3ec2e95`、散点 `a4f2c3c137f7`）。`STRIP_ROWS=12` 实测无收益，保持 24。
+  - **预乘不变量**：`blend_partial`/`draw_vbar` 内层混合统一 `al = min(al, 255)` 且 `r/g/b ≤ al`，否则独立四舍五入会出现 `r = al + 1` 导致 `QImage` 预乘格式断言/色偏。
+  - 斜段 quad + 面积覆盖抗锯齿；`|dx| ≤ 2.5 且 |dy| > 2` 的陡段走 `draw_vbar` 垂直条。
+- **网格缓存拆分**（`qt_wave.paintEvent`）：`_build_grid_tags_sig()` 的 rows 只保留 `(idx, sub_top, sub_h)`，与 y 范围无关；静态网格线/背景缓存到 `_grid_base_pix`（`_paint_static_grid`），零线、y 刻度文本、子图 tag 每帧重画（`_paint_dynamic_axis`）。`_grid_rebuilds` 在实时会话中稳定为 0。
+- **事件过滤**（`qt_theme.PopupPolishFilter.eventFilter`）：该过滤器 app-wide 安装，原先对每个事件都解析 `QEvent.Polish` 枚举；现开头 `if not isinstance(obj, (QMenu, QComboBox)): return False` 快速拒绝，实时会话 3 秒内约 1.6 万次调用几乎零成本。
+- **线程数**：`_raster_threads = max(1, min(16, os.cpu_count() or 4))`；在 32 逻辑核机器上交替 A/B 实测中位数 `th16` 光栅仍最快（16ch 实时窗口 2.39 ms，`th1` 3.0 ms / `th8` 2.68 ms），但机器外部负载大时差异会被噪声淹没。
+- **验证**：`tests/test_native_wave.py::TestNativeRaster` 覆盖多线程逐位一致与旧像素清零、非法 buffer/长度/shape 拒绝、`render_subplot_batches` 优先走原生光栅且 `th=4` 与 `th=1` 字节一致。
+
 ---
 
 ## 6. 当前验证状态
@@ -440,6 +457,31 @@ Qt 对照先检查两张画面像素一致。上述重绘耗时仅覆盖波形�
 **HSS 补测**。同一块板使用原有 J-Link 驱动，设定 1 kHz，每组连续采集 3 秒。直接读取 HSS 批次，对同一份数据分别执行 Rust 与 Python 解码。单通道 2,994 帧、四通道 2,998 帧均逐帧一致。单通道未记录时间戳异常，四通道记录 281 次异常。复测时读取出现停顿，驱动提示 `CPU could not be halted`，随后 USB 探针重新枚举。测试脚本使用 attach，未请求停核、复位或写入。四通道 HSS 的稳定性和异常根因仍待复查，不能由解码一致性推断链路稳定。
 
 应用保留累计 5 次时间戳异常后回退 SWD 的阈值，并将判断提前到批次解码和入队之前。触发阈值的整批样本会被丢弃，避免污染历史数据及后续时间基准。已在启用和禁用扩展两种模式下用模拟 DLL 验证这一行为。
+
+### Windows 渲染优化验证（2026-12-21）
+
+Windows 11 x64、CPython 3.12.10、PySide6 `windows` 平台、Rust release 扩展（`livedebug_native`，API 1）、32 逻辑核、窗口 1366×718 逻辑 / 2049×1077 物理（DPR 1.5），`MockBackend` 采样。
+
+- **自动化测试**：`PYTHONPATH=. python -m unittest discover -s tests`（真实 Windows 平台，非 offscreen）→ `Ran 165 tests in 181.1s / OK (skipped=15)`。跳过项为：无 `gcc` 时依赖编译 ELF 固件的测试（`test_project_and_elf_reload` 3 项、`test_reset_and_hardfault` 4 项）、Linux 专属桌面图标测试及其它探针/环境依赖项。此前为适配 Windows 测试环境修改了：`test_mesh3mf`（`/tmp` → `TemporaryDirectory`）、`test_multiprobes`（假探针脚本在 Windows 写 `.cmd` 包装）、`test_updater_and_windows`（按平台断言 desktop entry/hicolor 图标）、`test_sampling_engine`/`test_qt_app`（HSS 流式等待条件放宽为事件驱动、`try/finally` 收尾）。
+- **对比方法**：交替 A/B 进程（`LIVEDEBUG_NATIVE=0` 基线 vs 当前，即 Python+离屏 OpenGL 回读 vs Rust 抽稀+软件光栅），每场景 3 轮取中位数，见 `.perf/ab_driver.py`（工作区外临时脚本，未入库）。机器存在 10–30% 的外部 CPU 负载，单次数据波动明显，故只用交替中位数比较。
+
+| 实时场景（Mock，4 s） | wave_fps | paint 中位 (ms) | 光栅/GL (ms) | 采样率 (Hz) | drain_lag p95 (ms) |
+| --- | --- | --- | --- | --- | --- |
+| 4ch 折线 1 ms | 37.9 → 52.4 | 13.96 → 4.63（3.0×） | 8.20 → 0.63（13.0×） | 1036 → 1002 | 36 → 6 |
+| 4ch 阶跃 1 ms | 45.2 → 50.3 | 12.60 → 4.66（2.7×） | 7.83 → 0.62（12.6×） | 968 → 1002 | 22 → 21 |
+| 16ch 折线 1 ms | 20.2 → 35.2 | 19.10 → 9.41（2.0×） | 10.19 → 2.03（5.0×） | 983 → 982 | 68 → 37 |
+| 16ch 阶跃 1 ms | 20.2 → 31.3 | 20.82 → 8.37（2.5×） | 11.54 → 1.69（6.8×） | 1034 → 996 | 68 → 37 |
+| 16ch 折线 0.5 ms | 23.2 → 28.3 | 17.21 → 9.49（1.8×） | 8.95 → 1.66（5.4×） | 848 → 1562（1.8×） | 53 → 37 |
+| 4ch 折线 1 ms + 3D 姿态 | 38.5 → 58.8 | 14.08 → 3.65（3.9×） | 8.48 → 0.64（13.3×） | 1002 → 1024 | 36 → 21（pose_fps 28.4 → 41.6） |
+
+| 离屏重绘 4×100 万点，1200×640@1.5 | grab 总耗时 (ms) | render 总耗时 (ms) | 抽稀/次 (ms) |
+| --- | --- | --- | --- |
+| 折线 | 29.9 → 9.22（3.2×） | 11.72 → 3.18（3.7×） | 2.93 → 0.20（14.7×） |
+| 阶跃 | 14.42 → 9.40（1.5×） | 10.28 → 3.45（3.0×） | 0.15 → 0.21 |
+| 散点 | 10.72 → 5.75（1.9×） | 5.69 → 0.64（8.9×） | 0.14 → 0.18 |
+
+- **结论与边界**：渲染计算本身（原 GL FBO + 回读）在 Windows 上提速 5–13×，100 万点折线抽稀提速约 15×，离屏合帧耗时降为 1/3 左右；整帧 `paintEvent` 剩余约 3.5–4 ms 已几乎全是 Qt 位图合成与 backing-store 提交（`drawPixmap` 整帧 ~0.9–1.3 ms ×2 + `drawImage` ~0.5 ms，微基准验证 `toImage()`/`QPixmap→QImage` 转换反而更慢），端到端帧率上限受 60 Hz 显示刷新与 8 ms drain 定时器/15 ms 渲染门控约束。若需继续下探，方向是绕开 `_frame_pix` 二次整帧拷贝或改用 GPU 合成呈现，而不是继续优化光栅内核。
+- **`benchmarks/bench_native.py --render` 说明**：软件光栅由 `_native_core` 在渲染器构造时绑定，`bench_render` 中 `patch(core, "native_core", None)` 只切换 Python 抽稀回退与 GL 回退，不关闭原生光栅；两条路径耗时差因此主要来自抽稀与回退逻辑。
 
 ### 既有真机验证记录
 

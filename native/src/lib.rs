@@ -4,6 +4,7 @@ use pyo3::prelude::*;
 mod elf;
 #[cfg(feature = "probe-rs")]
 mod probe;
+mod raster;
 mod sampling;
 mod wave;
 
@@ -13,6 +14,7 @@ fn livedebug_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     sampling::register(m)?;
     elf::register(m)?;
     wave::register(m)?;
+    raster::register(m)?;
     #[cfg(feature = "probe-rs")]
     probe::register(m)?;
     Ok(())

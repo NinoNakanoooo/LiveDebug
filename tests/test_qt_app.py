@@ -2267,7 +2267,9 @@ class TestQtAppIntegration(unittest.TestCase):
                 win._start_polling()
 
                 t0 = time.monotonic()
-                while time.monotonic() - t0 < 0.25 and win.watch[0].sample_count < 20:
+                while time.monotonic() - t0 < 1.5 and (
+                    win.watch[0].sample_count < 20 or win._acq_mode != "HSS"
+                ):
                     self.qapp.processEvents()
                     time.sleep(0.01)
                 self.assertEqual(started_periods[0], 1000)
@@ -2276,7 +2278,7 @@ class TestQtAppIntegration(unittest.TestCase):
                 # Add a 2nd scattered variable (>128 B apart): switches cleanly to SWD without hanging
                 win._add_watch(v2)
                 t1 = time.monotonic()
-                while time.monotonic() - t1 < 0.35 and (win.watch[1].sample_count < 20 or not win._acq_mode.startswith("SWD")):
+                while time.monotonic() - t1 < 1.5 and (win.watch[1].sample_count < 20 or not win._acq_mode.startswith("SWD")):
                     self.qapp.processEvents()
                     time.sleep(0.01)
                 self.assertTrue(win._acq_mode.startswith("SWD"))

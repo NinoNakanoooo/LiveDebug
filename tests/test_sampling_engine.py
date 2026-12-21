@@ -571,6 +571,7 @@ class TestSamplingEngine(unittest.TestCase):
         old_xdg = os.environ.get("XDG_CONFIG_HOME")
         os.environ["XDG_CONFIG_HOME"] = tmp_cfg.name
         qapp = _ensure_app()
+        win = None
         try:
             win = LiveDebugMainWindow(theme_override="dark")
             win.cfg["animations"] = False
@@ -600,8 +601,10 @@ class TestSamplingEngine(unittest.TestCase):
             jb._connected = True
             win.backend = jb
             win._start_polling()
+            # _acq_mode is published by the main-thread drain timer, so wait for both
+            # the SWD reads and at least one drained batch instead of assuming ordering.
             t0 = time.monotonic()
-            while time.monotonic() - t0 < 0.25 and swd_reads < 10:
+            while time.monotonic() - t0 < 1.0 and (swd_reads < 10 or not win._acq_mode):
                 qapp.processEvents()
                 time.sleep(0.01)
             self.assertGreaterEqual(swd_reads, 10)
@@ -611,15 +614,22 @@ class TestSamplingEngine(unittest.TestCase):
             # Dropping below max_freq (500 Hz <= 1000 Hz) seamlessly engages HSS without restart
             win._poll_val = 2.0
             t1 = time.monotonic()
-            while time.monotonic() - t1 < 0.25 and not jb.hss_active:
+            while time.monotonic() - t1 < 0.5 and not jb.hss_active:
                 qapp.processEvents()
                 time.sleep(0.01)
+            self.assertTrue(jb.hss_active)
             win._stop_polling()
             qapp.processEvents()
             self.assertEqual(len(dll.started_blocks), 1)
             self.assertEqual(dll.start_period_us, 2000)
-            win.close()
         finally:
+            if win is not None:
+                try:
+                    win._stop_polling()
+                except Exception:  # noqa: BLE001
+                    pass
+                win.close()
+                qapp.processEvents()
             if old_xdg is None:
                 os.environ.pop("XDG_CONFIG_HOME", None)
             else:

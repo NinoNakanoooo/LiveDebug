@@ -78,7 +78,13 @@ def make_decoder(n, backend=None):
 
 
 def bench_render():
-    """Measure full Qt canvas redraws, including the cost of grabbing each frame."""
+    """Measure full Qt canvas redraws, including the cost of grabbing each frame.
+
+    The waveform software rasterizer (``wave_raster``) stays active in both arms and is
+    bound when the renderer is constructed, so ``accelerator=None`` only switches the
+    Python decimation / offscreen-GL fallback path (``LIVEDEBUG_NATIVE=0`` disables the
+    whole extension, including the software rasterizer).
+    """
     from PySide6.QtWidgets import QApplication
     from live_debug.qt_wave import WaveCanvasWidget
 
