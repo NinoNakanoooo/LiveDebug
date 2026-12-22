@@ -454,12 +454,18 @@ class TestInstallWizard(unittest.TestCase):
             root = Path(td)
             target = root / "CustomPath" / "MyLiveDebug"
             xdg_data = root / "xdg_data"
-            with patch.dict(os.environ, {"XDG_DATA_HOME": str(xdg_data)}):
+            # Never let the install test touch the real Desktop / Start Menu shortcuts.
+            desk_dir = root / "Desktop"
+            appdata_dir = root / "AppData"
+            with patch.dict(os.environ, {"XDG_DATA_HOME": str(xdg_data), "APPDATA": str(appdata_dir)}), patch(
+                "install_wizard._windows_desktop_dir", return_value=desk_dir
+            ):
                 res = install_wizard.install_to_directory(
                     target,
                     use_venv=False,
                     install_jlink=False,
-                    create_desktop=True,
+                    create_desktop=False,
+                    create_start_menu=False,
                     log_cb=lambda _m: None,
                 )
             self.assertTrue(res.success, msg=res.error)
@@ -473,6 +479,9 @@ class TestInstallWizard(unittest.TestCase):
             if os.name == "nt":
                 # Windows installs expose .lnk/.bat launchers instead of a freedesktop entry.
                 self.assertIsNone(res.desktop_entry)
+                # The isolated test run must not create real shortcuts.
+                self.assertFalse((desk_dir / "Live Debug.lnk").exists())
+                self.assertFalse((appdata_dir / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Live Debug.lnk").exists())
             else:
                 self.assertIsNotNone(res.desktop_entry)
                 self.assertTrue(res.desktop_entry.is_file())
@@ -630,14 +639,20 @@ class TestInstallWizard(unittest.TestCase):
             self.assertIn("main.py", decoded_ps)
 
             # Startup error handler records traceback when sys.stderr is None (pythonw.exe)
-            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(Path(td) / "cfg")}), patch.object(
-                entry_main.sys, "stderr", None
-            ):
+            with patch.dict(
+                os.environ,
+                {
+                    "XDG_CONFIG_HOME": str(Path(td) / "cfg"),
+                    "LOCALAPPDATA": str(Path(td) / "AppData" / "Local"),
+                    "APPDATA": str(Path(td) / "AppData" / "Roaming"),
+                },
+            ), patch.object(entry_main.sys, "stderr", None):
                 log_path = entry_main._report_startup_error(
                     ImportError("DLL load failed while importing QtWidgets"),
                     "Traceback...\nImportError: DLL load failed while importing QtWidgets\n",
                 )
             self.assertTrue(Path(log_path).is_file())
+            self.assertTrue(str(Path(log_path)).startswith(td), "startup log must stay inside the test temp dir")
             self.assertIn("QtWidgets", Path(log_path).read_text(encoding="utf-8"))
 
     def test_qt_app_main_handles_none_stdio_without_sys_shadowing(self) -> None:
