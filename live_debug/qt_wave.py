@@ -7,7 +7,7 @@ import time
 from typing import Callable
 
 import numpy as np
-from PySide6.QtCore import QLineF, QPoint, QPointF, QRectF, Qt
+from PySide6.QtCore import QLineF, QPoint, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -58,6 +58,7 @@ from .core import (
     sample_at,
 )
 from .native import core as _native_core
+from .qt_studio import paint_welcome_panel, welcome_hit, welcome_layout, welcome_point_in_panel
 from .qt_theme import (
     MONO_FONT_FALLBACK_CSS,
     RightDrawerController,
@@ -558,6 +559,10 @@ class WaveCanvasWidget(QWidget):
         self.on_channel_meta_changed: Callable[[], None] | None = None
         self.on_cursor_stats: Callable[[dict | None], None] | None = None
         self.on_replay_seek: Callable[[float], None] | None = None
+        self.welcome_allowed: Callable[[], bool] | None = None
+        self.on_welcome_action: Callable[[str], None] | None = None
+        self._welcome_layout: dict | None = None
+        self._welcome_hover: str | None = None
 
         self._pan_off = 0.0
         self._hover_x: float | None = None
@@ -644,6 +649,14 @@ class WaveCanvasWidget(QWidget):
             if st <= y <= st + sh:
                 return idx
         return 0
+
+    def _welcome_model(self) -> dict | None:
+        """Welcome panel layout when the canvas is empty and the host allows onboarding."""
+        if self.welcome_allowed is None or not self.welcome_allowed():
+            return None
+        if self._filtered_items(visible_only=True, with_data=True):
+            return None
+        return welcome_layout(float(self.width()), float(self.height()))
 
     def _emit_meta_changed(self) -> None:
         if self.on_channel_meta_changed is not None:
@@ -1006,6 +1019,12 @@ class WaveCanvasWidget(QWidget):
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
             pos = event.position()
+            if self._welcome_layout is not None and self.on_welcome_action is not None:
+                w_action = welcome_hit(self._welcome_layout, float(pos.x()), float(pos.y()))
+                if w_action is not None:
+                    self._welcome_hover = w_action
+                    self.on_welcome_action(w_action)
+                    return
             if (event.modifiers() & Qt.AltModifier) or self._hit_replay(pos):
                 tm = self._pixel_to_time_clamped(float(pos.x()))
                 if tm is not None and self.on_replay_seek is not None:
@@ -1154,10 +1173,19 @@ class WaveCanvasWidget(QWidget):
                 self.setCursor(Qt.SizeHorCursor)
             else:
                 self.unsetCursor()
+        if self._welcome_layout is not None:
+            w_hover = welcome_hit(self._welcome_layout, float(x), float(pos.y()))
+            if w_hover != self._welcome_hover:
+                self._welcome_hover = w_hover
+            if w_hover is not None or welcome_point_in_panel(self._welcome_layout, float(x), float(pos.y())):
+                self.setCursor(Qt.PointingHandCursor)
+            elif self._drag is None:
+                self.unsetCursor()
         self.update()
 
     def leaveEvent(self, _event) -> None:  # noqa: N802
         self._hover_x = None
+        self._welcome_hover = None
         self.update()
 
     def wheelEvent(self, event) -> None:  # noqa: N802
@@ -1212,6 +1240,9 @@ class WaveCanvasWidget(QWidget):
             return
 
         items = self._filtered_items(visible_only=True, with_data=True)
+        if items:
+            self._welcome_layout = None
+            self._welcome_hover = None
 
         fg_col = QColor(cfg.get("plot_fg", "#E2E2E9"))
         muted_col = QColor(cfg.get("muted", "#C4C6D0"))
@@ -1228,6 +1259,7 @@ class WaveCanvasWidget(QWidget):
             paint_canvas_backdrop(p, QRectF(0.0, 0.0, float(w), float(h)), cfg, fast=anim_fast)
             self._marker_badges.clear()
             self._emit_cursor_stats(items=[], force=False)
+            self._welcome_layout = self._welcome_model()
             k_sub = max(1, min(4, int(self.subplot_count)))
             gap = 12.0 if k_sub > 1 else 0.0
             usable_h = max(16.0 * k_sub, yh - gap * (k_sub - 1))
@@ -1254,6 +1286,8 @@ class WaveCanvasWidget(QWidget):
                     p.drawText(left, int(st), int(xw), int(sub_h), Qt.AlignCenter, hint)
                 elif k_sub > 1:
                     p.drawText(left, int(st), int(xw), int(sub_h), Qt.AlignCenter, "右键此处或左侧变量分配到本子图")
+            if self._welcome_layout is not None:
+                paint_welcome_panel(p, self._welcome_layout, cfg, self._welcome_hover)
             p.end()
             self._paint_gen += 1
             sp = QPainter(self)

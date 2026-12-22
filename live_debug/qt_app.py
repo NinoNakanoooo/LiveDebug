@@ -122,6 +122,15 @@ from .qt_mem_svd import MemoryHexView, SvdPeripheralView
 from .qt_plots import FFTView, XYPlotView
 from .qt_pose import PoseView
 from .qt_rtt import RttTerminalView
+from .qt_studio import (
+    DEFAULT_DEMO_ID,
+    DEMO_SCENARIOS,
+    CommandItem,
+    CommandPaletteDialog,
+    DemoHubDialog,
+    ShortcutsDialog,
+    get_demo_scenario,
+)
 from .qt_wave import WaveView
 from .qt_workspace import SNAP_ZONES, WorkspaceStage, WorkspaceSubWindow
 from .updater import UpdateInfo, apply_update, check_for_updates, restart_application
@@ -262,6 +271,10 @@ class LiveDebugMainWindow(QWidget):
         self._update_dlg: UpdateDialog | None = None
         self._fault_dlg: FaultDiagnosisDialog | None = None
         self._ai_dlg: AiBridgeDialog | None = None
+        self._demo_dlg: DemoHubDialog | None = None
+        self._cmd_dlg: CommandPaletteDialog | None = None
+        self._shortcuts_dlg: ShortcutsDialog | None = None
+        self._welcome_dismissed = False
 
         self._ai_hub = ClosedLoopControllerHub()
         self._ai_write_unlocked = False
@@ -363,6 +376,20 @@ class LiveDebugMainWindow(QWidget):
         tl.addWidget(self.taskbar_wrap)
         tl.addWidget(self.add_win_btn)
         tl.addStretch(1)
+
+        self.demo_btn = QPushButton("✦ 演示")
+        self.demo_btn.setObjectName("tonalFab")
+        self.demo_btn.setFocusPolicy(Qt.NoFocus)
+        self.demo_btn.setCursor(Qt.PointingHandCursor)
+        self.demo_btn.setToolTip(
+            "一键体验离线演示场景 (Ctrl+Shift+D)；右键或长按打开演示场景库 / 命令面板 / 快捷键"
+        )
+        self.demo_btn.clicked.connect(lambda: self.run_demo())
+        self.demo_btn.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.demo_btn.customContextMenuRequested.connect(
+            lambda pos, b=self.demo_btn: self._open_demo_button_menu(b.mapToGlobal(pos))
+        )
+        tl.addWidget(self.demo_btn)
 
         self.conn_btn = QPushButton("连接 ▾")
         self.conn_btn.setObjectName("primary")
@@ -520,6 +547,9 @@ class LiveDebugMainWindow(QWidget):
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self._open_symbol_palette)
         QShortcut(QKeySequence("Ctrl+L"), self, activated=self._toggle_log_drawer)
         QShortcut(QKeySequence("Space"), self, activated=self._shortcut_pause)
+        QShortcut(QKeySequence("Ctrl+Shift+D"), self, activated=lambda: self.run_demo())
+        QShortcut(QKeySequence("Ctrl+Shift+P"), self, activated=self._open_command_palette)
+        QShortcut(QKeySequence("F1"), self, activated=self._open_shortcuts_help)
 
     def _shortcut_pause(self) -> None:
         if self._running or (self.backend is not None and self.backend.connected):
@@ -677,6 +707,8 @@ class LiveDebugMainWindow(QWidget):
             widget.canvas.on_replay_seek = lambda tm, c=widget.canvas: self._seek_replay_time(
                 tm, ensure_wave_visible=False, from_view=c
             )
+            widget.canvas.welcome_allowed = self._welcome_should_show
+            widget.canvas.on_welcome_action = self._on_welcome_action
             if self._replay_active and self._replay_t is not None:
                 widget.set_replay_state(True, self._replay_t, ensure_visible=True)
         elif kind == "pose":
@@ -841,6 +873,11 @@ class LiveDebugMainWindow(QWidget):
 
     def _open_add_component_menu(self) -> None:
         menu = make_themed_menu(self, self.cfg)
+        menu.addAction("✦ 一键体验演示 (Ctrl+Shift+D)", lambda: self.run_demo())
+        menu.addAction("🎬 演示场景库…", self._open_demo_hub)
+        menu.addAction("⌘ 命令面板 (Ctrl+Shift+P)", self._open_command_palette)
+        menu.addAction("⌨ 快捷键与操作 (F1)", self._open_shortcuts_help)
+        menu.addSeparator()
         menu.addAction("📈 波形图", lambda: self._spawn_component("wave"))
         menu.addAction("🧊 3D 姿态", lambda: self._spawn_component("pose"))
         menu.addAction("🎯 XY 相图", lambda: self._spawn_component("xy"))
@@ -882,6 +919,175 @@ class LiveDebugMainWindow(QWidget):
             tmenu.addAction("层叠浮动", lambda: self._tile_windows("cascade"))
         pos = self.add_win_btn.mapToGlobal(self.add_win_btn.rect().bottomLeft())
         menu.exec(pos)
+
+    # ------------------------------------------------------------------ Usability: onboarding / demos / command palette
+    def _welcome_should_show(self) -> bool:
+        """Empty workspace + fresh user: show the in-canvas getting-started panel."""
+        return (
+            not self._welcome_dismissed
+            and not self.watch
+            and not self._running
+            and not self._paused
+            and not self._backend_connected()
+        )
+
+    def _refresh_welcome(self) -> None:
+        """Repaint empty wave canvases whenever onboarding visibility may have changed."""
+        for wv in self._all_views(WaveView):
+            c = wv.canvas
+            if c._welcome_layout is not None or c._welcome_model() is not None:
+                c.update()
+
+    def _dismiss_welcome(self) -> None:
+        self._welcome_dismissed = True
+        self._refresh_welcome()
+
+    def _on_welcome_action(self, action: str) -> None:
+        if action == "skip":
+            self._dismiss_welcome()
+        elif action == "demo":
+            self.run_demo()
+        elif action == "hub":
+            self._open_demo_hub()
+        elif action == "connect":
+            self._open_target_popover()
+        elif action == "palette":
+            self._open_symbol_palette()
+        elif action == "open":
+            self._open_project_dialog()
+        else:
+            self._log(f"未知引导动作: {action}", "warn")
+
+    def _open_demo_button_menu(self, gpos) -> None:
+        menu = make_themed_menu(self, self.cfg)
+        menu.addAction("▶ 一键体验演示 (Ctrl+Shift+D)", lambda: self.run_demo())
+        for sc in DEMO_SCENARIOS:
+            menu.addAction(f"   {sc.badge} · {sc.title}", lambda _chk=False, sid=sc.id: self.run_demo(sid))
+        menu.addSeparator()
+        menu.addAction("🎬 演示场景库…", self._open_demo_hub)
+        menu.addAction("⌘ 命令面板 (Ctrl+Shift+P)", self._open_command_palette)
+        menu.addAction("⌨ 快捷键与操作 (F1)", self._open_shortcuts_help)
+        menu.exec(gpos)
+
+    def run_demo(self, scenario_id: str | None = None) -> bool:
+        """Launch a curated offline Mock scenario in one call (no probe, no ELF needed)."""
+        sc = get_demo_scenario(scenario_id or DEFAULT_DEMO_ID) or get_demo_scenario(DEFAULT_DEMO_ID)
+        if sc is None:
+            return False
+        try:
+            if self.backend is not None or self._running:
+                self._stop_session()
+            if self._replay_active:
+                self._exit_replay(hide_bar=True)
+            with self._state_lock:
+                self.watch = []
+            self._color_idx = 0
+            self._child_vars.clear()
+            self._child_last_vals.clear()
+            self._pose_var_cache.clear()
+            # Hide first so WorkspaceStage.close_window finalizes synchronously (no 125ms close fade
+            # leaving stale windows whose watched_names would be re-added on Mock connect).
+            for sw in list(self.stage.windows):
+                sw.hide()
+                self._close_component_window(sw.win_id)
+            self._sync_hud_and_views()
+            self.mock_mode = True
+            self.probe_type = "mock"
+            self.poll_ms = float(sc.poll_ms)
+            self._refresh_target_pill()
+            self._toggle_connect("download")
+            if self.backend is None or not self.backend.connected:
+                self._log("演示启动失败: Mock 后端未连接", "error")
+                return False
+            self._spawn_component(
+                "wave", snap_zone="full", state=sc.wave_state(), focus=True, animate=False
+            )
+            for kind, vstate in sc.extra_views:
+                self._spawn_component(kind, state=dict(vstate), focus=False, animate=False)
+            if sc.layout == "h" and len(self.stage.windows) > 1:
+                self._tile_windows("h")
+            for kind, vname in sc.pose_bindings:
+                var = resolve_var(vname, self.symbols, self._child_vars)
+                if var is not None:
+                    self._bind_pose_var(kind, var)
+            self._start_polling()
+            self._log(
+                f"一键演示 · {sc.title}（{len(sc.channels)} 通道 · {sc.subplot_count} 子图 · 离线 Mock）",
+                "ok",
+            )
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"启动演示失败: {exc}", "error")
+            return False
+
+    def _open_demo_hub(self) -> None:
+        if self._demo_dlg is None:
+            self._demo_dlg = DemoHubDialog(self, lambda: self.cfg)
+            self._demo_dlg.scenario_chosen.connect(self.run_demo)
+            self._demo_dlg.open_project_requested.connect(self._open_project_dialog)
+            self._demo_dlg.target_requested.connect(self._open_target_popover)
+        self._demo_dlg.show()
+        self._demo_dlg.raise_()
+        self._demo_dlg.activateWindow()
+
+    def _build_command_items(self) -> list[CommandItem]:
+        items: list[CommandItem] = []
+
+        def add(title: str, category: str, shortcut: str, hint: str, run, keywords: str = "") -> None:
+            items.append(CommandItem(title, category, shortcut, hint, run, keywords))
+
+        add("运行 / 开始采样", "采集", "▶ 运行", "开始从探针（或 Mock）采样并刷新波形", self._start_polling, "run start capture 运行 采样")
+        add("停止采集（保持连接）", "采集", "■ 停止", "停止采样但保持探针连接，可回放", self._stop_polling, "stop 停止")
+        add("暂停 / 恢复 MCU 内核", "采集", "Space", "Halt / Resume 目标 MCU", self._toggle_pause, "pause resume halt 暂停 恢复")
+        add("断开连接 / 结束会话", "采集", "断开", "断开探针或 Mock 后端并清空采样", self._stop_session, "disconnect 断开 结束")
+        add("连接 / 断开菜单", "采集", "连接 ▾", "选择 Download & Reset / Attach", self._on_conn_click, "connect attach probe 连接 探针")
+        add("目标配置（探针 / ELF / Mock）", "采集", "", "切换探针、设备、ELF 与采样周期", self._open_target_popover, "target elf mock probe 目标 配置")
+        add("一键体验演示（FOC 电流环）", "演示", "Ctrl+Shift+D", "离线 Mock 4 通道 3 子图实时波形", lambda: self.run_demo(DEFAULT_DEMO_ID), "demo 演示 mock focs")
+        for sc in DEMO_SCENARIOS:
+            add(f"演示场景：{sc.title}", "演示", sc.badge, sc.subtitle, lambda sid=sc.id: self.run_demo(sid), f"demo 场景 {sc.id}")
+        add("打开演示场景库", "演示", "", "浏览全部离线演示场景卡片", self._open_demo_hub, "scenario hub 场景 库")
+        add("打开工程 (.livedebug)…", "工程", "", "载入保存的窗口布局、观测变量与配置", self._open_project_dialog, "open project 工程 打开")
+        add("保存工程 (.livedebug)…", "工程", "", "保存当前窗口布局与观测变量", self._save_project_dialog, "save project 工程 保存")
+        add("导入 CSV 数据回放…", "工程", "", "导入外部 CSV/TSV 进入时光机回放", self._import_csv, "import csv 导入 回放")
+        add("导出 CSV…", "工程", "", "导出当前采样数据为 CSV", self._export_csv, "export csv 导出")
+        add("变量索引 / 添加观测变量", "视图", "Ctrl+K", "搜索符号或按地址添加观测变量", self._open_symbol_palette, "symbol variable palette 变量 索引 添加")
+        add("新建波形窗口", "窗口", "", "添加新的实时波形窗口", lambda: self._spawn_component("wave"), "wave 波形 新建")
+        add("新建 3D 姿态窗口", "窗口", "", "添加 3D 姿态 / 轨迹视图", lambda: self._spawn_component("pose"), "pose 3d 姿态")
+        add("新建 XY 相图窗口", "窗口", "", "添加 X-Y 相关相图", lambda: self._spawn_component("xy"), "xy 相图")
+        add("新建 FFT 频谱窗口", "窗口", "", "添加实时 FFT 频谱视图", lambda: self._spawn_component("fft"), "fft 频谱")
+        add("新建外设寄存器 (SVD) 窗口", "窗口", "", "浏览并改写外设寄存器", lambda: self._spawn_component("svd"), "svd 外设 寄存器")
+        add("新建内存监视 (Hex) 窗口", "窗口", "", "十六进制查看与编辑内存", lambda: self._spawn_component("mem"), "memory hex 内存")
+        add("新建 RTT 终端窗口", "窗口", "", "查看 SEGGER RTT 实时输出", lambda: self._spawn_component("rtt"), "rtt terminal 终端")
+        add("窗口分屏：左右并排", "窗口", "", "将全部窗口横向平铺", lambda: self._tile_windows("h"), "tile layout 分屏 并排")
+        add("窗口分屏：四分网格", "窗口", "", "将窗口贴靠到四象限网格", lambda: self._tile_windows("grid"), "grid layout 网格 分屏")
+        add("窗口分屏：层叠浮动", "窗口", "", "将窗口层叠浮动排布", lambda: self._tile_windows("cascade"), "cascade 层叠 分屏")
+        add("历史记录 / 数据表", "视图", "", "查看采样统计与变量历史", self._open_history, "history table 历史 数据表")
+        add("展开 / 收起日志抽屉", "视图", "Ctrl+L", "查看或隐藏底部运行日志", self._toggle_log_drawer, "log 日志")
+        add("清空波形画面", "视图", "", "清空全部采样点与回放（保留观测变量）", self._clear_plots, "clear 清空 复位")
+        add("HardFault 故障诊断", "调试", "", "读取异常寄存器并定位源码", self._open_fault_diagnosis, "fault hardfault 诊断 异常")
+        add("AI 调试接口", "调试", "", "打开 AI 桥接与信号注入 / 闭环策略", self._open_ai_dialog, "ai 接口 注入 闭环")
+        add("打开设置", "应用", "⚙", "主题、字体、采样与窗口偏好", self._open_settings, "settings theme 设置 主题")
+        add("快捷键与操作说明", "帮助", "F1", "查看全部快捷键与鼠标手势", self._open_shortcuts_help, "shortcuts help 快捷键 帮助")
+        add("退出 LiveDebug", "应用", "Alt+F4", "关闭应用并保存配置", self.close, "quit exit 退出 关闭")
+        return items
+
+    def _open_command_palette(self) -> None:
+        if self._cmd_dlg is None:
+            self._cmd_dlg = CommandPaletteDialog(self, lambda: self.cfg, self._build_command_items)
+        else:
+            self._cmd_dlg.refresh()
+        self._cmd_dlg.show()
+        self._cmd_dlg.raise_()
+        self._cmd_dlg.activateWindow()
+        self._cmd_dlg.search_edit.setFocus()
+        self._cmd_dlg.search_edit.selectAll()
+
+    def _open_shortcuts_help(self) -> None:
+        if self._shortcuts_dlg is None:
+            self._shortcuts_dlg = ShortcutsDialog(self, lambda: self.cfg)
+        self._shortcuts_dlg.show()
+        self._shortcuts_dlg.raise_()
+        self._shortcuts_dlg.activateWindow()
 
     def _on_taskbar_chip_menu(self, win_id: str, gpos) -> None:
         sw = self.stage.find_window(win_id)
@@ -1813,6 +2019,7 @@ class LiveDebugMainWindow(QWidget):
                 self._update_status_bar()
                 self._log("已连接 (Mock)", "ok")
                 self._load_symbols_from_backend()
+                self._refresh_welcome()
                 return
 
             if not self.elf_path:
@@ -1848,6 +2055,7 @@ class LiveDebugMainWindow(QWidget):
             self._update_status_bar()
             self._log(f"{ptag} 已连接 ({backend.probe_info}, {kind})", "ok")
             self._load_symbols_from_backend()
+            self._refresh_welcome()
             self._start_dwarf_loader(self.elf_path)
         except Exception as exc:  # noqa: BLE001
             self._status_text = "连接失败"
@@ -2252,6 +2460,7 @@ class LiveDebugMainWindow(QWidget):
             xv.canvas.update()
         for pv in self._all_views(PoseView):
             pv.refresh_symbol_choices()
+        self._refresh_welcome()
 
     def _ensure_watch_var(self, var: Var) -> WatchItem:
         existing = next((w for w in self.watch if w.var.name == var.name), None)
@@ -4691,6 +4900,9 @@ class LiveDebugMainWindow(QWidget):
             self._update_dlg,
             self._fault_dlg,
             self._ai_dlg,
+            self._demo_dlg,
+            self._cmd_dlg,
+            self._shortcuts_dlg,
         ):
             if dlg is not None:
                 try:

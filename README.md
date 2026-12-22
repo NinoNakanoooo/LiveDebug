@@ -36,6 +36,8 @@
 
 **[Quick Install](#-installation)** · **[Controls & Shortcuts](#%EF%B8%8F-controls--shortcuts)** · **[Tests & Structure](#-project-structure--tests)**
 
+> **Attribution / Replica Notice**: This repository is a replica and derivative of the original open-source project **[Oxideeee/LiveDebug](https://github.com/Oxideeee/LiveDebug)** by **CHY**. It continues development from the upstream version with Windows software-rasterized waveform rendering acceleration, Windows platform test compatibility, and usability improvements (onboarding panel, one-click demo gallery, command palette, shortcut cheat sheet). All upstream copyright notices and the **MIT** license are preserved (see [LICENSE](LICENSE)), and the original upstream snapshot commit remains in Git history for provenance.
+
 Like LiveDebug? Give it a star to follow upcoming updates!
 
 ---
@@ -89,6 +91,7 @@ Like LiveDebug? Give it a star to follow upcoming updates!
 - 📡 **Cross-Probe SEGGER RTT**: Full bidirectional ANSI terminal + command history across **J-Link Native RTT** and **universal SWD `_SEGGER_RTT` ring buffers** (`ST-Link` / `CMSIS-DAP` / `OpenOCD` / `pyOCD`), plus **JustFloat** / **Fixed** binary stream decoding into `rtt.ch*` virtual channels for live waveforms, FFT, and Time Machine.
 - 🤖 **Local AI / MCP Bridge & Closed-Loop Engine**: Localhost-only (`127.0.0.1`) HTTP + MCP bridge (`python -m live_debug.mcp` stdio & Streamable HTTP `/mcp`) with 18 `ld_*` tools to inspect DWARF declarations, SVD peripherals, HardFault frames, RTT logs, FFT metrics, and orchestrate 3D/Waveform layouts. Includes built-in **Sine / Square / Chirp / AST-safe Expr / LQR / `.npz` MLP** generators plus high-speed **`POST /controller/step`** for external PyTorch/ONNX policies — protected by **Scheme X** (`shadow` virtual plots by default, explicit RAM-write unlock, `[min, max]` hard clamps, watchdog timeout downgrade, and one-click Emergency Stop).
 - 🪟 **Multi-Window M3 Stage**: Detachable snap-to-edge subwindows, 12 curated themes, custom blurred backgrounds, and silent startup update checks from `Oxideeee/LiveDebug`.
+- ✨ **Zero-Friction Onboarding & One-Click Demos**: a fresh empty canvas shows a getting-started panel (one-click demo / scenario gallery / connect probe / symbol palette / open project, dismissible for the session); `Ctrl+Shift+D` or the top-bar `✦ 演示` button launches one of 4 curated offline Mock scenarios (motor FOC current loop, mixed-signal + live FFT, 3D attitude + Euler angles, square/triangle/sawtooth/PWM test waves) with no probe or ELF; right-click `✦ 演示` (or the `+` menu) opens the **demo scenario gallery**; `Ctrl+Shift+P` opens the **command palette** (search & run 30+ actions: capture control, tiling, spawning every view type, project import/export, settings, …); `F1` shows the shortcut & mouse-gesture cheat sheet.
 
 ---
 
@@ -235,8 +238,9 @@ Set `LIVEDEBUG_PROBE_RS=native` before launch and select **probe-rs**. This path
 
 | Area | Action | Behavior |
 | :--- | :--- | :--- |
-| **Global** | `Ctrl+K` / `Ctrl+L` / `Space` | Open Symbol Palette / Toggle Log Drawer / Kernel Halt-Resume |
-| **Top Bar** | Target Pill / `+` / `Reset ▾` / `Fault` / `AI Interface` | Switch probe/project, spawn views, Reset Run/Halt, HardFault diagnosis, or open MCP/AI Bridge |
+| **Global** | `Ctrl+K` / `Ctrl+L` / `Space` / `Ctrl+Shift+D` / `Ctrl+Shift+P` / `F1` | Symbol palette / Toggle log drawer / Kernel halt-resume / One-click offline demo / Command palette / Shortcut cheat sheet |
+| **Top Bar** | Target Pill / `+` / `✦ 演示` / `Reset ▾` / `Fault` / `AI Interface` | Switch probe/project, spawn views, one-click demo (right-click for scenarios), Reset Run/Halt, HardFault diagnosis, or open MCP/AI Bridge |
+| **Empty Canvas** | Click a card / `跳过引导 ✕` | One-click demo, scenario gallery, connect probe / pick ELF, symbol palette, open project / import CSV, or dismiss onboarding for this session |
 | **Watch HUD** | Drag `⋮⋮` / Double-click Header | Reposition capsule / Reset to top-left |
 | **Watch HUD** | Drag Rows / Double-click Value / Right-click | Reorder / Inline RAM write / Format (`Hex`/`Bin`/`Q15`...), SVD/Hex jump, 3D bind |
 | **Waveform** | Left-drag / Wheel / Middle-click / `Alt+Drag` | Pan / Zoom / Pin time cursor / Scrub Time-Machine across views |
@@ -269,7 +273,7 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 
 # Contributors
 
-CHY maintains LiveDebug. Codex assisted with the Rust extension and [AI collaboration guidelines](AGENTS.md), Gemini assisted with repository migration and maintenance, and WorkBuddy (DeepSeek) assisted with Windows waveform-rendering acceleration and platform test compatibility.
+CHY maintains LiveDebug. Codex assisted with the Rust extension and [AI collaboration guidelines](AGENTS.md), Gemini assisted with repository migration and maintenance, and WorkBuddy (DeepSeek) assisted with Windows waveform-rendering acceleration, platform test compatibility, and usability work (onboarding panel, one-click demos, command palette, shortcut cheat sheet).
 
 ---
 

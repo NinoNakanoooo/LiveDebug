@@ -1412,6 +1412,27 @@ def build_qss(cfg: dict) -> str:
         border: 1px solid {hex_to_rgba(border, 140)};
         border-radius: 16px;
     }}
+    QFrame#scenarioCard {{
+        background-color: {eb};
+        border: 1px solid {hex_to_rgba(border, 140)};
+        border-radius: 16px;
+    }}
+    QFrame#scenarioCard[hover="true"] {{
+        background-color: {hover};
+        border: 1px solid {accent};
+    }}
+    QLabel#chip {{
+        background-color: {p_cont};
+        color: {on_p_cont};
+        border-radius: 8px;
+        padding: 2px 9px;
+        font-size: {max(8, sz - 2)}pt;
+        font-weight: 600;
+    }}
+    QLabel#goLabel {{
+        color: {accent};
+        font-weight: 600;
+    }}
     QFrame#segWrap {{
         background-color: {eb};
         border: 1px solid {hex_to_rgba(border, 160)};
