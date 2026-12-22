@@ -36,7 +36,7 @@
 
 **[Quick Install](#-installation)** · **[Controls & Shortcuts](#%EF%B8%8F-controls--shortcuts)** · **[Tests & Structure](#-project-structure--tests)**
 
-> **Attribution / Replica Notice**: This repository is a replica and derivative of the original open-source project **[Oxideeee/LiveDebug](https://github.com/Oxideeee/LiveDebug)** by **CHY**. It continues development from the upstream version with Windows software-rasterized waveform rendering acceleration, Windows platform test compatibility, and usability improvements (onboarding panel, one-click demo gallery, command palette, shortcut cheat sheet). All upstream copyright notices and the **MIT** license are preserved (see [LICENSE](LICENSE)), and the original upstream snapshot commit remains in Git history for provenance.
+> **Attribution / Replica Notice**: This repository is a replica and derivative of the original open-source project **[Oxideeee/LiveDebug](https://github.com/Oxideeee/LiveDebug)** by **CHY**. It continues development from the upstream version with Windows software-rasterized waveform rendering acceleration, Windows platform test compatibility, an oscilloscope trigger engine, and usability improvements (onboarding panel, one-click demo gallery, command palette, shortcut cheat sheet). All upstream copyright notices and the **MIT** license are preserved (see [LICENSE](LICENSE)), and the original upstream snapshot commit remains in Git history for provenance.
 
 Like LiveDebug? Give it a star to follow upcoming updates!
 
@@ -72,6 +72,7 @@ Like LiveDebug? Give it a star to follow upcoming updates!
 - ⚡ **2000+ Hz Hardware Polling**: Supports `0.10–5000 ms` sampling (up to `10 kHz` pacing) with `J-Link HSS` auto-selection, contiguous block coalescing, 32-bit aligned SWD reads, and real-time actual-Hz telemetry.
 - 📈 **Million-Point Smooth Rendering**: NumPy ring buffers + L1 Min/Max pyramid (`O(log N)` slicing) with `Step / Line / Scatter` modes, `1–4` linked subplots, and per-channel `0–1` normalization.
 - 📐 **A/B Cursors, Curve Fitting & FFT**: Measure `Δt`, `1/Δt`, `B - A`, `RMS / Mean / Vpp`, fit 8 mathematical time-domain models, or inspect live `FFT` spectrum and `XY` phase plots.
+- 🎯 **Oscilloscope Trigger & Post-Window Freeze**: Press `Ctrl+T` or the top-bar `⚡ 触发` button to configure rising / falling edge, high / low level, or a safe condition expression (e.g. `sin_5hz > 0.3`, referencing any watched variable or `rtt.ch0` aliases) with adjustable pre-trigger ratio and post-window; on a hit it captures the post-window, freezes the view, and halts the MCU core, marking the trigger point with an orange `⚡T` cursor and auto-framing it. Supports single and normal (auto re-arm after resume) modes, plus manual disarm / re-arm at any time.
 - 📁 **Lossless Export & Offline Replay**: Export raw-timestamp CSVs or import external `.csv` / `.tsv` logs for full-view offline time-machine playback.
 
 ## 3D Attitude & Time-Machine Replay
@@ -91,7 +92,7 @@ Like LiveDebug? Give it a star to follow upcoming updates!
 - 📡 **Cross-Probe SEGGER RTT**: Full bidirectional ANSI terminal + command history across **J-Link Native RTT** and **universal SWD `_SEGGER_RTT` ring buffers** (`ST-Link` / `CMSIS-DAP` / `OpenOCD` / `pyOCD`), plus **JustFloat** / **Fixed** binary stream decoding into `rtt.ch*` virtual channels for live waveforms, FFT, and Time Machine.
 - 🤖 **Local AI / MCP Bridge & Closed-Loop Engine**: Localhost-only (`127.0.0.1`) HTTP + MCP bridge (`python -m live_debug.mcp` stdio & Streamable HTTP `/mcp`) with 18 `ld_*` tools to inspect DWARF declarations, SVD peripherals, HardFault frames, RTT logs, FFT metrics, and orchestrate 3D/Waveform layouts. Includes built-in **Sine / Square / Chirp / AST-safe Expr / LQR / `.npz` MLP** generators plus high-speed **`POST /controller/step`** for external PyTorch/ONNX policies — protected by **Scheme X** (`shadow` virtual plots by default, explicit RAM-write unlock, `[min, max]` hard clamps, watchdog timeout downgrade, and one-click Emergency Stop).
 - 🪟 **Multi-Window M3 Stage**: Detachable snap-to-edge subwindows, 12 curated themes, custom blurred backgrounds, and silent startup update checks from `Oxideeee/LiveDebug`.
-- ✨ **Zero-Friction Onboarding & One-Click Demos**: a fresh empty canvas shows a getting-started panel (one-click demo / scenario gallery / connect probe / symbol palette / open project, dismissible for the session); `Ctrl+Shift+D` or the top-bar `✦ 演示` button launches one of 4 curated offline Mock scenarios (motor FOC current loop, mixed-signal + live FFT, 3D attitude + Euler angles, square/triangle/sawtooth/PWM test waves) with no probe or ELF; right-click `✦ 演示` (or the `+` menu) opens the **demo scenario gallery**; `Ctrl+Shift+P` opens the **command palette** (search & run 30+ actions: capture control, tiling, spawning every view type, project import/export, settings, …); `F1` shows the shortcut & mouse-gesture cheat sheet.
+- ✨ **Zero-Friction Onboarding & One-Click Demos**: a fresh empty canvas shows a getting-started panel (one-click demo / scenario gallery / connect probe / symbol palette / open project, dismissible for the session); `Ctrl+Shift+D` or the top-bar `✦ 演示` button launches one of 4 curated offline Mock scenarios (motor FOC current loop, mixed-signal + live FFT, 3D attitude + Euler angles, square/triangle/sawtooth/PWM test waves) with no probe or ELF; right-click `✦ 演示` (or the `+` menu) opens the **demo scenario gallery**; `Ctrl+Shift+P` opens the **command palette** (search & run 30+ actions: capture control, tiling, spawning every view type, trigger setup/re-arm/disarm, project import/export, settings, …); `F1` shows the shortcut & mouse-gesture cheat sheet.
 
 ---
 
@@ -238,12 +239,13 @@ Set `LIVEDEBUG_PROBE_RS=native` before launch and select **probe-rs**. This path
 
 | Area | Action | Behavior |
 | :--- | :--- | :--- |
-| **Global** | `Ctrl+K` / `Ctrl+L` / `Space` / `Ctrl+Shift+D` / `Ctrl+Shift+P` / `F1` | Symbol palette / Toggle log drawer / Kernel halt-resume / One-click offline demo / Command palette / Shortcut cheat sheet |
-| **Top Bar** | Target Pill / `+` / `✦ 演示` / `Reset ▾` / `Fault` / `AI Interface` | Switch probe/project, spawn views, one-click demo (right-click for scenarios), Reset Run/Halt, HardFault diagnosis, or open MCP/AI Bridge |
+| **Global** | `Ctrl+K` / `Ctrl+L` / `Space` / `Ctrl+T` / `Ctrl+Shift+D` / `Ctrl+Shift+P` / `F1` | Symbol palette / Toggle log drawer / Kernel halt-resume / Open trigger settings / One-click offline demo / Command palette / Shortcut cheat sheet |
+| **Top Bar** | Target Pill / `+` / `✦ 演示` / `⚡ 触发` / `Reset ▾` / `Fault` / `AI Interface` | Switch probe/project, spawn views, one-click demo (right-click for scenarios), oscilloscope trigger settings (hover for rule & hit status), Reset Run/Halt, HardFault diagnosis, or open MCP/AI Bridge |
 | **Empty Canvas** | Click a card / `跳过引导 ✕` | One-click demo, scenario gallery, connect probe / pick ELF, symbol palette, open project / import CSV, or dismiss onboarding for this session |
 | **Watch HUD** | Drag `⋮⋮` / Double-click Header | Reposition capsule / Reset to top-left |
 | **Watch HUD** | Drag Rows / Double-click Value / Right-click | Reorder / Inline RAM write / Format (`Hex`/`Bin`/`Q15`...), SVD/Hex jump, 3D bind |
 | **Waveform** | Left-drag / Wheel / Middle-click / `Alt+Drag` | Pan / Zoom / Pin time cursor / Scrub Time-Machine across views |
+| **Trigger** | Top-bar `⚡ 触发` / `Ctrl+T` / Command palette | Configure edge / level / condition triggers; on hit the view freezes and the MCU halts with an `⚡T` cursor at the trigger point; resuming clears the marker in single mode or auto re-arms in normal mode |
 | **3D View** | Left-drag / Right-drag / Wheel / Click Trail | Orbit / Pan / Zoom / Reverse-seek waveforms to trail timestamp |
 
 ---
@@ -273,7 +275,7 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 
 # Contributors
 
-CHY maintains LiveDebug. Codex assisted with the Rust extension and [AI collaboration guidelines](AGENTS.md), Gemini assisted with repository migration and maintenance, and WorkBuddy (DeepSeek) assisted with Windows waveform-rendering acceleration, platform test compatibility, and usability work (onboarding panel, one-click demos, command palette, shortcut cheat sheet).
+CHY maintains LiveDebug. Codex assisted with the Rust extension and [AI collaboration guidelines](AGENTS.md), Gemini assisted with repository migration and maintenance, and WorkBuddy (DeepSeek) assisted with Windows waveform-rendering acceleration, platform test compatibility, oscilloscope trigger engine, and usability work (onboarding panel, one-click demos, command palette, shortcut cheat sheet).
 
 ---
 

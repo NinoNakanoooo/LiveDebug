@@ -565,6 +565,9 @@ class WaveCanvasWidget(QWidget):
         self._welcome_hover: str | None = None
 
         self._pan_off = 0.0
+        self._trigger_view: tuple[float, float] | None = None
+        self.trigger_marker_t: float | None = None
+        self.trigger_pre_ratio: float = 0.3
         self._hover_x: float | None = None
         self._markers: list[float] = []
         self._cursor_a: float | None = None
@@ -786,6 +789,9 @@ class WaveCanvasWidget(QWidget):
 
     def reset_view(self) -> None:
         self._pan_off = 0.0
+        self._trigger_view = None
+        self.trigger_marker_t = None
+        self.trigger_pre_ratio = 0.3
         self._hover_x = None
         self._markers.clear()
         self._cursor_a = None
@@ -796,6 +802,81 @@ class WaveCanvasWidget(QWidget):
         self._view = None
         self._emit_cursor_stats(force=True)
         self.update()
+
+    # ------------------------------------------------------------------ trigger overlay
+    def _data_time_bounds(self, items: list[WatchItem] | None = None) -> tuple[float, float] | None:
+        items = self._filtered_items(visible_only=True, with_data=True) if items is None else items
+        if not items:
+            return None
+        tmax = max(
+            (float(it.times_view()[-1]) if it.sample_count > 0 else float(it._arch[-1][0]))
+            for it in items
+        )
+        tmin = min(
+            (float(it._arch[0][0]) if it._arch else (float(it.times_view()[0]) if it.sample_count > 0 else 0.0))
+            for it in items
+        )
+        return float(tmin), float(tmax)
+
+    def set_trigger_marker(
+        self,
+        t: float,
+        pre_ratio: float = 0.3,
+        post_sec: float | None = None,
+    ) -> None:
+        """Place the oscilloscope trigger-zero line and frame [trigger-pre, trigger+post]."""
+        try:
+            tt = float(t)
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(tt):
+            return
+        self.trigger_marker_t = tt
+        pre = max(0.0, min(0.9, float(pre_ratio)))
+        self.trigger_pre_ratio = pre
+        self._trigger_view = None
+        if not self.fit_width:
+            bounds = self._data_time_bounds()
+            if bounds is not None:
+                tmin, tmax = bounds
+                if post_sec is None:
+                    span = max(0.2, float(self.win_secs))
+                else:
+                    post_s = max(0.0, float(post_sec))
+                    span = (
+                        post_s / max(0.1, 1.0 - pre)
+                        if post_s > 1e-9
+                        else max(0.2, float(self.win_secs))
+                    )
+                    span = max(0.02, min(600.0, span))
+                want_lo = tt - pre * span
+                want_hi = tt + (1.0 - pre) * span
+                lo = max(tmin, min(want_lo, tmax - 1e-6))
+                hi = min(tmax, max(want_hi, lo + 1e-6))
+                if hi - lo > 1e-9:
+                    self._trigger_view = (lo, hi)
+        self.update()
+
+    def clear_trigger_marker(self, reset_pan: bool = True) -> None:
+        self.trigger_marker_t = None
+        self._trigger_view = None
+        if reset_pan:
+            self._pan_off = 0.0
+        self.update()
+
+    def _release_trigger_view(self) -> None:
+        """Convert an active trigger framing into regular win_secs/_pan_off before user zoom/drag."""
+        if self._trigger_view is None:
+            return
+        lo_t, hi_t = self._trigger_view
+        span = max(0.2, min(600.0, float(hi_t - lo_t)))
+        bounds = self._data_time_bounds()
+        tmax = bounds[1] if bounds is not None else hi_t
+        self._trigger_view = None
+        self.win_secs = span
+        self._pan_off = max(0.0, float(tmax) - float(hi_t))
+        if hasattr(self, "on_win_changed") and callable(self.on_win_changed):
+            self.on_win_changed(self.win_secs)
 
     def _sync_ab_cursors(self) -> None:
         """Keep A/B cursor timestamps valid against sorted _markers."""
@@ -1042,6 +1123,7 @@ class WaveCanvasWidget(QWidget):
                 self._drag_marker_role = role
                 self.setCursor(Qt.SizeHorCursor)
                 return
+            self._release_trigger_view()
             self._drag = (event.position().x(), self._pan_off)
             self.setCursor(Qt.ClosedHandCursor)
         elif event.button() == Qt.MiddleButton:
@@ -1195,6 +1277,7 @@ class WaveCanvasWidget(QWidget):
         if dy == 0:
             return
         factor = 0.85 if dy > 0 else 1.18
+        self._release_trigger_view()
         self.win_secs = max(0.2, min(600.0, self.win_secs * factor))
         if hasattr(self, "on_win_changed") and callable(self.on_win_changed):
             self.on_win_changed(self.win_secs)
@@ -1304,6 +1387,8 @@ class WaveCanvasWidget(QWidget):
             self._pan_off = 0.0
             pad = max(0.2, (tmax - tmin) * 0.02)
             lo, hi = tmin - pad, tmax + pad
+        elif self._trigger_view is not None:
+            lo, hi = self._trigger_view
         else:
             win = max(0.2, self.win_secs)
             maxpan = max(0.0, (tmax - tmin) - win)
@@ -1749,6 +1834,21 @@ class WaveCanvasWidget(QWidget):
                     p.drawRoundedRect(crect, 7.0, 7.0)
                     p.setPen(cal_col if is_dark else fg_col)
                     p.drawText(crect, Qt.AlignCenter, cal_txt)
+
+            # Oscilloscope trigger-zero marker (⚡T): vertical line + pinned time badge
+            if self.trigger_marker_t is not None and lo <= self.trigger_marker_t <= hi:
+                tq = float(self.trigger_marker_t)
+                tx = left + (tq - lo) / span_t * xw
+                pinned_xs.append(tx)
+                trig_col = QColor("#F59E0B" if is_dark else "#B45309")
+                self._draw_time_probe(
+                    p, tx, tq, sub_specs,
+                    left, right, top, bot, w, h, xw, yh,
+                    cfg, fg_col, muted_col, pinned=True,
+                    role_label="⚡T", role_color=trig_col,
+                    min_badge_x=last_badge_r + 4.0,
+                )
+                last_badge_r = tx + 6.0
 
         # Time Machine synchronized replay cursor ("T")
         self._replay_hit_x = None

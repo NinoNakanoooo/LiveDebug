@@ -661,6 +661,7 @@ class CommandPaletteDialog(QDialog):
 SHORTCUT_ROWS: tuple[tuple[str, str], ...] = (
     ("Ctrl+Shift+D", "一键体验演示（离线 Mock 电机 FOC 场景）"),
     ("Ctrl+Shift+P", "命令面板（搜索并执行全部操作）"),
+    ("Ctrl+T", "触发设置（上升/下降沿、电平或条件表达式触发）"),
     ("Ctrl+K", "变量索引 / 添加观测变量（符号树 + 手动地址）"),
     ("Space", "暂停 / 恢复 MCU 内核运行"),
     ("Ctrl+L", "展开 / 收起底部日志抽屉"),

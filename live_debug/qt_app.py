@@ -132,6 +132,15 @@ from .qt_studio import (
     get_demo_scenario,
 )
 from .qt_wave import WaveView
+from .qt_trigger import TriggerDialog
+from .trigger import (
+    TriggerConfig,
+    TriggerEngine,
+    TriggerEvent,
+    compile_trigger,
+    format_trigger_short,
+    format_trigger_summary,
+)
 from .qt_workspace import SNAP_ZONES, WorkspaceStage, WorkspaceSubWindow
 from .updater import UpdateInfo, apply_update, check_for_updates, restart_application
 from .ai_bridge import AI_BRIDGE_DEFAULT_PORT, AiBridgeServer
@@ -275,6 +284,10 @@ class LiveDebugMainWindow(QWidget):
         self._cmd_dlg: CommandPaletteDialog | None = None
         self._shortcuts_dlg: ShortcutsDialog | None = None
         self._welcome_dismissed = False
+        self._trigger_dlg: TriggerDialog | None = None
+        self._trigger_cfg = TriggerConfig()
+        self._trigger_engine: TriggerEngine | None = None
+        self._trigger_hit_t: float | None = None
 
         self._ai_hub = ClosedLoopControllerHub()
         self._ai_write_unlocked = False
@@ -390,6 +403,15 @@ class LiveDebugMainWindow(QWidget):
             lambda pos, b=self.demo_btn: self._open_demo_button_menu(b.mapToGlobal(pos))
         )
         tl.addWidget(self.demo_btn)
+
+        self.trig_btn = QPushButton("⚡ 触发")
+        self.trig_btn.setObjectName("trigBtn")
+        self.trig_btn.setFocusPolicy(Qt.NoFocus)
+        self.trig_btn.setCursor(Qt.PointingHandCursor)
+        self.trig_btn.setProperty("trig", "off")
+        self.trig_btn.clicked.connect(self._open_trigger_dialog)
+        tl.addWidget(self.trig_btn)
+        self._sync_trigger_btn()
 
         self.conn_btn = QPushButton("连接 ▾")
         self.conn_btn.setObjectName("primary")
@@ -549,6 +571,7 @@ class LiveDebugMainWindow(QWidget):
         QShortcut(QKeySequence("Space"), self, activated=self._shortcut_pause)
         QShortcut(QKeySequence("Ctrl+Shift+D"), self, activated=lambda: self.run_demo())
         QShortcut(QKeySequence("Ctrl+Shift+P"), self, activated=self._open_command_palette)
+        QShortcut(QKeySequence("Ctrl+T"), self, activated=self._open_trigger_dialog)
         QShortcut(QKeySequence("F1"), self, activated=self._open_shortcuts_help)
 
     def _shortcut_pause(self) -> None:
@@ -1039,6 +1062,9 @@ class LiveDebugMainWindow(QWidget):
         add("运行 / 开始采样", "采集", "▶ 运行", "开始从探针（或 Mock）采样并刷新波形", self._start_polling, "run start capture 运行 采样")
         add("停止采集（保持连接）", "采集", "■ 停止", "停止采样但保持探针连接，可回放", self._stop_polling, "stop 停止")
         add("暂停 / 恢复 MCU 内核", "采集", "Space", "Halt / Resume 目标 MCU", self._toggle_pause, "pause resume halt 暂停 恢复")
+        add("触发设置（边沿 / 电平 / 条件表达式）", "采集", "Ctrl+T", "示波器式触发：命中后采集后窗并暂停 MCU 冻结现场", self._open_trigger_dialog, "trigger 触发 边沿 电平 条件 冻结 暂停")
+        add("重新武装触发", "采集", "", "按当前触发配置重新开始等待下一次命中", self._rearm_trigger, "trigger rearm 重新武装 触发 等待")
+        add("解除触发", "采集", "", "关闭触发等待并移除触发零点标记", self.disarm_trigger, "trigger disarm 解除 触发 关闭")
         add("断开连接 / 结束会话", "采集", "断开", "断开探针或 Mock 后端并清空采样", self._stop_session, "disconnect 断开 结束")
         add("连接 / 断开菜单", "采集", "连接 ▾", "选择 Download & Reset / Attach", self._on_conn_click, "connect attach probe 连接 探针")
         add("目标配置（探针 / ELF / Mock）", "采集", "", "切换探针、设备、ELF 与采样周期", self._open_target_popover, "target elf mock probe 目标 配置")
@@ -1088,6 +1114,229 @@ class LiveDebugMainWindow(QWidget):
         self._shortcuts_dlg.show()
         self._shortcuts_dlg.raise_()
         self._shortcuts_dlg.activateWindow()
+
+    # ------------------------------------------------------------------ trigger (#8)
+    def _trigger_sources(self) -> list[str]:
+        watched = [w.var.name for w in self.watch if not w.var.is_struct]
+        seen = set(watched)
+        extra = [s for s in self._all_symbol_names() if s not in seen]
+        return watched + extra[:600]
+
+    def _trigger_state(self) -> tuple[str, str]:
+        cfg = self._trigger_cfg
+        eng = self._trigger_engine
+        if eng is None:
+            if cfg.enabled:
+                return "off", f"已启用但尚未开始等待（点击运行后武装）：{format_trigger_summary(cfg)}"
+            return "off", "未配置触发：选择信号源 / 类型 / 电平后点击「应用并武装」"
+        if eng.state == TriggerEngine.ARMED:
+            if self._paused:
+                note = "已暂停，点击「恢复」后开始等待触发"
+            elif self._running:
+                note = "等待触发中…"
+            else:
+                note = "已武装，点击「运行」后开始等待触发"
+            return "armed", f"{note}\n{format_trigger_summary(cfg)}"
+        if eng.state == TriggerEngine.HIT:
+            return "armed", (
+                f"已命中 @ t={(eng.hit_t or 0.0):.4f}s，正在采集后窗 "
+                f"{float(cfg.post_ms):g} ms…"
+            )
+        if eng.state == TriggerEngine.FIRED:
+            where = "画面已冻结（MCU 已暂停）" if self._paused else "单次触发已完成；点「应用并武装」可再次等待"
+            return "fired", (
+                f"已触发 @ t={(eng.hit_t or 0.0):.4f}s · {where}\n{format_trigger_summary(cfg)}"
+            )
+        return "off", "触发已停止"
+
+    def _open_trigger_dialog(self) -> None:
+        if self._trigger_dlg is None:
+            self._trigger_dlg = TriggerDialog(
+                self,
+                lambda: self.cfg,
+                self._trigger_sources,
+                lambda: TriggerConfig.from_dict(self._trigger_cfg.to_dict()),
+                self._trigger_state,
+                self.apply_trigger,
+                self.disarm_trigger,
+            )
+        else:
+            self._trigger_dlg.refresh()
+        self._trigger_dlg.show()
+        self._trigger_dlg.raise_()
+        self._trigger_dlg.activateWindow()
+        self._trigger_dlg.source_cb.setFocus()
+
+    def _sync_trigger_btn(self) -> None:
+        if not hasattr(self, "trig_btn"):
+            return
+        cfg = self._trigger_cfg
+        eng = self._trigger_engine
+        text, state = "⚡ 触发", "off"
+        tip = (
+            "触发设置 (Ctrl+T)：上升/下降沿、电平或条件表达式；"
+            "命中后采集后窗并暂停 MCU 冻结现场"
+        )
+        if eng is not None and cfg.enabled:
+            summary = format_trigger_summary(cfg)
+            if eng.state == TriggerEngine.ARMED:
+                text, state = "⚡ 等待", "armed"
+                tip = f"触发已武装 · 等待触发中…\n{summary}\n点击打开触发设置 / 解除触发"
+            elif eng.state == TriggerEngine.HIT:
+                text, state = "⚡ 后窗", "armed"
+                tip = f"触发命中 @ t={(eng.hit_t or 0.0):.4f}s · 后窗采集中…\n{summary}"
+            elif eng.state == TriggerEngine.FIRED:
+                text, state = "⚡ 已触发", "fired"
+                tip = f"触发命中 @ t={(eng.hit_t or 0.0):.4f}s\n{summary}\n点击打开触发设置 / 重新武装"
+        elif cfg.enabled:
+            tip = f"触发已启用（尚未武装）\n{format_trigger_summary(cfg)}\n点击运行或「应用并武装」开始等待"
+        self.trig_btn.setText(text)
+        if self.trig_btn.property("trig") != state:
+            self.trig_btn.setProperty("trig", state)
+            self.trig_btn.style().unpolish(self.trig_btn)
+            self.trig_btn.style().polish(self.trig_btn)
+        self.trig_btn.setToolTip(tip)
+
+    def _refresh_trigger_dialog(self) -> None:
+        if self._trigger_dlg is not None and self._trigger_dlg.isVisible():
+            self._trigger_dlg.refresh_state()
+
+    def _clear_trigger_markers(self, reset_pan: bool = True) -> None:
+        for wv in self._all_views(WaveView):
+            wv.canvas.clear_trigger_marker(reset_pan=reset_pan)
+
+    def apply_trigger(self, cfg: TriggerConfig) -> tuple[bool, str]:
+        """Validate, ensure the source is watched, then arm the trigger engine."""
+        clean = TriggerConfig.from_dict(cfg.to_dict())
+        clean.enabled = True
+        clean.source = clean.source.strip()
+        clean.cond = clean.cond.strip()
+        try:
+            compile_trigger(clean)
+        except ValueError as exc:
+            return False, str(exc)
+        if clean.kind != "condition" and clean.source:
+            if not any(w.var.name == clean.source for w in self.watch):
+                if not self._ensure_watch_name(clean.source):
+                    return (
+                        False,
+                        f"找不到信号源变量：{clean.source}（请先连接目标 / 加载 ELF，或在变量索引中添加）",
+                    )
+            with self._state_lock:
+                present = any(w.var.name == clean.source for w in self.watch)
+            if not present:
+                return False, f"信号源变量未处于观测列表：{clean.source}"
+        try:
+            engine = TriggerEngine(clean)
+            engine.arm()
+        except ValueError as exc:
+            return False, str(exc)
+        self._trigger_cfg = clean
+        self._trigger_engine = engine
+        self._trigger_hit_t = None
+        self._clear_trigger_markers(reset_pan=True)
+        self._sync_trigger_btn()
+        if self._running and not self._paused:
+            suffix = ""
+        elif self._paused:
+            suffix = "（恢复运行后开始等待）"
+        else:
+            suffix = "（运行后开始等待）"
+        self._log(f"触发已武装：{format_trigger_summary(clean)}{suffix}", "info")
+        self._refresh_trigger_dialog()
+        return True, "已武装"
+
+    def _rearm_trigger(self) -> None:
+        if not self._trigger_cfg.enabled:
+            self._log("尚未配置触发，请先打开触发设置 (Ctrl+T)", "info")
+            return
+        ok, msg = self.apply_trigger(self._trigger_cfg)
+        if not ok:
+            self._log(f"重新武装触发失败: {msg}", "error")
+
+    def disarm_trigger(self) -> None:
+        was_active = bool(self._trigger_cfg.enabled or self._trigger_engine is not None)
+        cfg = self._trigger_cfg.to_dict()
+        cfg["enabled"] = False
+        self._trigger_cfg = TriggerConfig.from_dict(cfg)
+        self._trigger_engine = None
+        self._trigger_hit_t = None
+        self._clear_trigger_markers(reset_pan=True)
+        self._sync_trigger_btn()
+        if was_active:
+            self._log("触发已解除", "info")
+        self._refresh_trigger_dialog()
+
+    def _prepare_trigger_for_run(self) -> None:
+        """(Re)arm the trigger for a fresh capture run, or drop the engine when disabled."""
+        self._trigger_hit_t = None
+        self._clear_trigger_markers(reset_pan=False)
+        eng: TriggerEngine | None = None
+        cfg = self._trigger_cfg
+        if cfg.enabled:
+            try:
+                clean = TriggerConfig.from_dict(cfg.to_dict())
+                if clean.kind != "condition" and not clean.source:
+                    raise ValueError("缺少触发信号源")
+                eng = TriggerEngine(clean).arm()
+            except ValueError as exc:
+                self._log(f"触发配置无效，已跳过武装: {exc}", "warn")
+                eng = None
+        self._trigger_engine = eng
+        self._sync_trigger_btn()
+        if eng is not None:
+            self._log(f"触发已武装：{format_trigger_summary(cfg)}", "info")
+
+    def _handle_trigger_fired(self, ev: TriggerEvent) -> None:
+        hit_t = float(ev.hit_t if ev.hit_t is not None else ev.t)
+        self._trigger_hit_t = hit_t
+        pre = float(self._trigger_cfg.pre_pct) / 100.0
+        if self._running and not self._paused:
+            self._toggle_pause()
+        paused_ok = bool(self._paused)
+        post_sec = max(0.0, float(self._trigger_cfg.post_ms)) / 1000.0
+        for wv in self._all_views(WaveView):
+            wv.canvas.set_trigger_marker(hit_t, pre_ratio=pre, post_sec=post_sec)
+            wv.canvas.update()
+        for pv in self._all_views(PoseView):
+            pv.canvas.update()
+        self._sync_trigger_btn()
+        short = format_trigger_short(self._trigger_cfg)
+        if paused_ok:
+            self._log(
+                f"⚡ 触发命中 @ t={hit_t:.4f}s（{short}，采样值 {float(ev.value):.6g}）· "
+                f"后窗 {float(self._trigger_cfg.post_ms):g} ms 已采满，已冻结并暂停 MCU 内核",
+                "ok",
+            )
+        else:
+            self._log(
+                f"⚡ 触发命中 @ t={hit_t:.4f}s（{short}），但冻结未生效（MCU 未暂停），请检查探针或手动暂停",
+                "warn",
+            )
+        self._refresh_trigger_dialog()
+
+    def _after_trigger_resume(self) -> None:
+        """Called right after MCU resume: clear trigger framing and re-arm in normal mode."""
+        eng = self._trigger_engine
+        was_fired = self._trigger_hit_t is not None or (
+            eng is not None and eng.state in (TriggerEngine.HIT, TriggerEngine.FIRED)
+        )
+        if was_fired:
+            self._trigger_hit_t = None
+            self._clear_trigger_markers(reset_pan=True)
+            if (
+                eng is not None
+                and self._trigger_cfg.enabled
+                and self._trigger_cfg.mode == "normal"
+            ):
+                try:
+                    eng.arm()
+                    self._log(f"触发已重新武装：{format_trigger_summary(self._trigger_cfg)}", "info")
+                except ValueError as exc:
+                    self._log(f"重新武装触发失败: {exc}", "warn")
+                    self._trigger_engine = None
+        self._sync_trigger_btn()
+        self._refresh_trigger_dialog()
 
     def _on_taskbar_chip_menu(self, win_id: str, gpos) -> None:
         sw = self.stage.find_window(win_id)
@@ -3188,6 +3437,7 @@ class LiveDebugMainWindow(QWidget):
         self._exit_replay(hide_bar=True)
         self._clear_plots()
         self._sync_hud_and_views()
+        self._prepare_trigger_for_run()
         self._running = True
         self._paused = False
         self._pause_t0 = None
@@ -3290,6 +3540,7 @@ class LiveDebugMainWindow(QWidget):
             self._exit_replay(hide_bar=True)
             for pv in self._all_views(PoseView):
                 pv.set_paused(False)
+            self._after_trigger_resume()
             self._smp_t0 = time.monotonic()
             self._smp_n = 0
             self._status_text = "采集中" if self._running else "已连接 · 就绪"
@@ -3470,6 +3721,11 @@ class LiveDebugMainWindow(QWidget):
         self._flush_queued_batches()
         for pv in self._all_views(PoseView):
             pv.set_paused(False)
+        self._trigger_engine = None
+        self._trigger_hit_t = None
+        self._clear_trigger_markers(reset_pan=False)
+        self._sync_trigger_btn()
+        self._refresh_trigger_dialog()
         self._acq_mode = ""
         connected = self.backend is not None and self.backend.connected
         self.start_btn.setEnabled(connected)
@@ -3509,6 +3765,12 @@ class LiveDebugMainWindow(QWidget):
             self.backend.disconnect()
             self.backend = None
         self._clear_plots()
+        self._trigger_cfg = TriggerConfig()
+        self._trigger_engine = None
+        self._trigger_hit_t = None
+        self._clear_trigger_markers(reset_pan=True)
+        self._sync_trigger_btn()
+        self._refresh_trigger_dialog()
         self._last_sample_t = 0.0
         self._smp_n = 0
         self._smp_last = 0
@@ -4068,6 +4330,8 @@ class LiveDebugMainWindow(QWidget):
         mode_changed = False
         drain_t0 = time.monotonic()
         drained_msgs = 0
+        trig = self._trigger_engine
+        trig_fired: TriggerEvent | None = None
         try:
             while drained_msgs < 300:
                 if drained_msgs > 0 and (time.monotonic() - drain_t0) >= 0.012:
@@ -4109,6 +4373,30 @@ class LiveDebugMainWindow(QWidget):
                                 w.last_raw = b""
                     last_by_name = by_name
                     last_children = child_snaps
+                    if trig is not None:
+                        tev = trig.feed(t, by_name)
+                        if tev is not None:
+                            if tev.kind == "hit":
+                                self._trigger_hit_t = tev.hit_t
+                                self._log(
+                                    f"⚡ 触发命中 @ t={(tev.hit_t or t):.4f}s"
+                                    f"（{format_trigger_short(self._trigger_cfg)}），"
+                                    f"采集后窗 {float(self._trigger_cfg.post_ms):g} ms…",
+                                    "info",
+                                )
+                                self._sync_trigger_btn()
+                                self._refresh_trigger_dialog()
+                            elif tev.kind == "fired":
+                                trig_fired = tev
+                                break
+                            elif tev.kind == "error":
+                                self._log(f"触发条件求值失败，已解除等待：{tev.message}", "error")
+                                self._trigger_engine = None
+                                trig = None
+                                self._sync_trigger_btn()
+                                self._refresh_trigger_dialog()
+                if trig_fired is not None:
+                    break
         except queue.Empty:
             pass
 
@@ -4154,6 +4442,8 @@ class LiveDebugMainWindow(QWidget):
                 else:
                     self.hud.update_values(last_by_name, last_children)
 
+        if trig_fired is not None:
+            self._handle_trigger_fired(trig_fired)
         self._drain_ai_virtual_queue(render=False)
         self._check_ai_watchdogs(now)
         self._render_dirty_views(now)
@@ -4276,6 +4566,7 @@ class LiveDebugMainWindow(QWidget):
     # ------------------------------------------------------------------ Actions & Dialogs
     def _clear_plots(self) -> None:
         self._exit_replay(hide_bar=True)
+        self._trigger_hit_t = None
         for item in self.watch:
             item.clear_samples()
         self._rtt_stream_t_offset = None
@@ -4903,6 +5194,7 @@ class LiveDebugMainWindow(QWidget):
             self._demo_dlg,
             self._cmd_dlg,
             self._shortcuts_dlg,
+            self._trigger_dlg,
         ):
             if dlg is not None:
                 try:

@@ -1386,6 +1386,8 @@ def build_qss(cfg: dict) -> str:
     muted = cfg["muted"]
     border = cfg["border"]
     ok = cfg["ok"]
+    warn = cfg.get("warn", "#F6C177")
+    danger = cfg.get("danger", "#F28B82")
 
     up_svg = (_ASSETS / f"spin_up_{'dark' if is_dark else 'light'}.svg").as_posix()
     dn_svg = (_ASSETS / f"spin_down_{'dark' if is_dark else 'light'}.svg").as_posix()
@@ -1432,6 +1434,45 @@ def build_qss(cfg: dict) -> str:
     QLabel#goLabel {{
         color: {accent};
         font-weight: 600;
+    }}
+    QLabel#errorLabel {{
+        color: {danger};
+        font-size: {max(8, sz - 1)}pt;
+    }}
+    QLabel#triggerState {{
+        font-weight: 600;
+        color: {fg};
+    }}
+    QLabel#triggerState[trig="armed"] {{
+        color: {warn};
+    }}
+    QLabel#triggerState[trig="fired"] {{
+        color: {ok};
+    }}
+    QLabel#triggerState[trig="off"] {{
+        color: {muted};
+    }}
+    QPushButton#trigBtn {{
+        background-color: {eb};
+        border: 1px solid {hex_to_rgba(border, 160)};
+        border-radius: 14px;
+        padding: 5px 12px;
+        color: {fg};
+        font-weight: 600;
+    }}
+    QPushButton#trigBtn:hover {{
+        background-color: {hover};
+        border-color: {accent};
+    }}
+    QPushButton#trigBtn[trig="armed"] {{
+        background-color: {hex_to_rgba(warn, 36)};
+        border: 1px solid {hex_to_rgba(warn, 175)};
+        color: {warn};
+    }}
+    QPushButton#trigBtn[trig="fired"] {{
+        background-color: {hex_to_rgba(ok, 40)};
+        border: 1px solid {hex_to_rgba(ok, 170)};
+        color: {ok};
     }}
     QFrame#segWrap {{
         background-color: {eb};
